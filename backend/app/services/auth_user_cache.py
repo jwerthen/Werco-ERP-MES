@@ -7,14 +7,20 @@ rebuilds the user (or the company's active flag) and skips the ``users`` /
 
 Authorization fields (role, active state, tenant, export / engineering
 grants, PIN-set stamp) live in an HMAC-SHA256 envelope keyed by
-``SECRET_KEY``. Unsigned JSON, a bad MAC, or a payload that names another
-row is a miss and loads the live database row. Any ORM write to a user or
-company deletes the Redis key after commit (and on rollback of a flushed
-write) so every worker misses before the next request can use the old
-value.
+``SECRET_KEY``. The MAC also covers ``iat``, ``exp``, and the per-row
+generation, so a captured envelope cannot be written back after the key
+is deleted. Unsigned JSON, a bad MAC, an expired payload, a stale
+generation, or a payload that names another row is a miss and loads the
+live database row. Any ORM write to a user or company bumps that
+generation and deletes the Redis key after commit (and on rollback of a
+flushed write) so every worker misses before the next request can use
+the old value.
 
-When Redis is healthy a missing key is a miss; process memory is used only
-when Redis is unavailable.
+When ``REDIS_URL`` is set, process memory is never used for authorization:
+a Redis outage, cooldown, or in-flight reconnect loads the live database
+row. Memory is the cache only when Redis is not configured. Each snapshot
+carries a generation and epoch so a fill that raced a write cannot restore
+the previous role, active state, or grants.
 """
 
 from __future__ import annotations
@@ -32,7 +38,13 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session, make_transient_to_detached, object_session
 
 from app.core.config import settings
-from app.core.redis_support import redis_delete, redis_is_healthy, redis_read, redis_setex
+from app.core.redis_support import (
+    redis_configured,
+    redis_delete,
+    redis_incr,
+    redis_read,
+    redis_setex_if_gen,
+)
 from app.models.company import Company
 from app.models.user import User, UserRole
 
@@ -40,6 +52,9 @@ logger = logging.getLogger(__name__)
 
 _USER_PREFIX = "auth:user:"
 _COMPANY_PREFIX = "auth:company:"
+_USER_GEN_PREFIX = "auth:user:gen:"
+_COMPANY_GEN_PREFIX = "auth:company:gen:"
+_EPOCH_KEY = "auth:epoch"
 _SESSION_USERS = "werco_auth_cache_user_ids"
 _SESSION_COMPANIES = "werco_auth_cache_company_ids"
 _ENVELOPE_VERSION = 1
@@ -99,8 +114,10 @@ _DATETIME_FIELDS = frozenset(
     }
 )
 
-_memory_users: Dict[int, tuple[float, Dict[str, Any]]] = {}
-_memory_companies: Dict[int, tuple[float, Dict[str, Any]]] = {}
+_memory_users: Dict[int, tuple[float, str]] = {}
+_memory_companies: Dict[int, tuple[float, str]] = {}
+_memory_user_gens: Dict[int, int] = {}
+_memory_company_gens: Dict[int, int] = {}
 _memory_lock = threading.Lock()
 _listeners_registered = False
 
@@ -117,28 +134,92 @@ def company_cache_key(company_id: int) -> str:
     return f"{_COMPANY_PREFIX}{int(company_id)}"
 
 
+def user_gen_key(user_id: int) -> str:
+    return f"{_USER_GEN_PREFIX}{int(user_id)}"
+
+
+def company_gen_key(company_id: int) -> str:
+    return f"{_COMPANY_GEN_PREFIX}{int(company_id)}"
+
+
+def _parse_counter(raw: Optional[str]) -> int:
+    if raw is None or raw == "":
+        return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _memory_gen(store: Dict[int, int], key: int) -> int:
+    with _memory_lock:
+        return int(store.get(key, 0))
+
+
+def _bump_memory_gen(store: Dict[int, int], key: int) -> None:
+    with _memory_lock:
+        store[key] = int(store.get(key, 0)) + 1
+
+
+def current_auth_epoch() -> Optional[int]:
+    if not redis_configured():
+        return 0
+    healthy, raw = redis_read(_EPOCH_KEY)
+    if not healthy:
+        return None
+    return _parse_counter(raw)
+
+
+def current_user_generation(user_id: int) -> Optional[int]:
+    if not redis_configured():
+        return _memory_gen(_memory_user_gens, int(user_id))
+    healthy, raw = redis_read(user_gen_key(user_id))
+    if not healthy:
+        return None
+    return _parse_counter(raw)
+
+
+def current_company_generation(company_id: int) -> Optional[int]:
+    if not redis_configured():
+        return _memory_gen(_memory_company_gens, int(company_id))
+    healthy, raw = redis_read(company_gen_key(company_id))
+    if not healthy:
+        return None
+    return _parse_counter(raw)
+
+
 def invalidate_user_auth_cache(user_id: int) -> None:
-    redis_delete(user_cache_key(user_id))
+    if redis_configured():
+        redis_incr(user_gen_key(user_id))
+        redis_delete(user_cache_key(user_id))
     with _memory_lock:
         _memory_users.pop(int(user_id), None)
+    _bump_memory_gen(_memory_user_gens, int(user_id))
 
 
 def invalidate_company_auth_cache(company_id: int) -> None:
-    redis_delete(company_cache_key(company_id))
+    if redis_configured():
+        redis_incr(company_gen_key(company_id))
+        redis_delete(company_cache_key(company_id))
     with _memory_lock:
         _memory_companies.pop(int(company_id), None)
+    _bump_memory_gen(_memory_company_gens, int(company_id))
 
 
 def clear_auth_user_cache_for_tests() -> None:
     with _memory_lock:
-        user_ids = list(_memory_users)
-        company_ids = list(_memory_companies)
+        user_ids = list(set(_memory_users) | set(_memory_user_gens))
+        company_ids = list(set(_memory_companies) | set(_memory_company_gens))
         _memory_users.clear()
         _memory_companies.clear()
-    if user_ids:
-        redis_delete(*[user_cache_key(user_id) for user_id in user_ids])
-    if company_ids:
-        redis_delete(*[company_cache_key(company_id) for company_id in company_ids])
+        _memory_user_gens.clear()
+        _memory_company_gens.clear()
+    keys = [_EPOCH_KEY]
+    keys.extend(user_cache_key(user_id) for user_id in user_ids)
+    keys.extend(user_gen_key(user_id) for user_id in user_ids)
+    keys.extend(company_cache_key(company_id) for company_id in company_ids)
+    keys.extend(company_gen_key(company_id) for company_id in company_ids)
+    redis_delete(*keys)
 
 
 def cache_payload_is_safe(payload: Optional[Dict[str, Any]]) -> bool:
@@ -184,6 +265,12 @@ def verify_cache_envelope(raw: Optional[str], expected_id: int) -> Optional[Dict
         return None
     if not cache_payload_is_safe(payload):
         return None
+    try:
+        expires_at = int(payload["exp"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if expires_at <= int(time.time()):
+        return None
     return payload
 
 
@@ -225,56 +312,147 @@ def snapshot_company(company: Company) -> Dict[str, Any]:
     return {"id": int(company.id), "is_active": bool(company.is_active)}
 
 
-def _read_memory(store: Dict[int, tuple[float, Dict[str, Any]]], key: int) -> Optional[Dict[str, Any]]:
+def _stamp_freshness(payload: Dict[str, Any], *, generation: int, epoch: int) -> Dict[str, Any]:
+    stamped = dict(payload)
+    now = int(time.time())
+    stamped["gen"] = int(generation)
+    stamped["epoch"] = int(epoch)
+    stamped["iat"] = now
+    stamped["exp"] = now + _ttl()
+    return stamped
+
+
+def _read_memory(store: Dict[int, tuple[float, str]], key: int) -> Optional[Dict[str, Any]]:
     now = time.monotonic()
     with _memory_lock:
         entry = store.get(key)
-        if entry and entry[0] > now:
-            return dict(entry[1])
-        if entry:
+        raw = entry[1] if entry and entry[0] > now else None
+        if entry and entry[0] <= now:
             store.pop(key, None)
-    return None
+    if raw is None:
+        return None
+    return verify_cache_envelope(raw, key)
 
 
-def _write_memory(store: Dict[int, tuple[float, Dict[str, Any]]], key: int, payload: Dict[str, Any]) -> None:
+def _write_memory(store: Dict[int, tuple[float, str]], key: int, envelope: str) -> None:
     with _memory_lock:
-        store[key] = (time.monotonic() + _ttl(), dict(payload))
+        store[key] = (time.monotonic() + _ttl(), envelope)
+
+
+def _snapshot_matches_counters(payload: Dict[str, Any], *, generation: int, epoch: int) -> bool:
+    try:
+        return int(payload.get("gen", -1)) == int(generation) and int(payload.get("epoch", -1)) == int(epoch)
+    except (TypeError, ValueError):
+        return False
+
+
+def _live_redis_generation(gen_key: str) -> Optional[int]:
+    healthy, raw = redis_read(gen_key)
+    if not healthy or raw is None:
+        return None
+    return _parse_counter(raw)
 
 
 def get_cached_user_snapshot(user_id: int) -> Optional[Dict[str, Any]]:
-    healthy, raw = redis_read(user_cache_key(user_id))
-    if healthy:
-        return verify_cache_envelope(raw, user_id)
-    return _read_memory(_memory_users, user_id)
+    if redis_configured():
+        healthy, raw = redis_read(user_cache_key(user_id))
+        if not healthy:
+            return None
+        payload = verify_cache_envelope(raw, user_id)
+        if payload is None:
+            return None
+        generation = _live_redis_generation(user_gen_key(user_id))
+        epoch = current_auth_epoch()
+        if generation is None or epoch is None:
+            return None
+        if not _snapshot_matches_counters(payload, generation=generation, epoch=epoch):
+            return None
+        return payload
+    payload = _read_memory(_memory_users, user_id)
+    if payload is None:
+        return None
+    if not _snapshot_matches_counters(payload, generation=_memory_gen(_memory_user_gens, int(user_id)), epoch=0):
+        return None
+    return payload
 
 
 def get_cached_company_snapshot(company_id: int) -> Optional[Dict[str, Any]]:
-    healthy, raw = redis_read(company_cache_key(company_id))
-    if healthy:
-        return verify_cache_envelope(raw, company_id)
-    return _read_memory(_memory_companies, company_id)
+    if redis_configured():
+        healthy, raw = redis_read(company_cache_key(company_id))
+        if not healthy:
+            return None
+        payload = verify_cache_envelope(raw, company_id)
+        if payload is None:
+            return None
+        generation = _live_redis_generation(company_gen_key(company_id))
+        epoch = current_auth_epoch()
+        if generation is None or epoch is None:
+            return None
+        if not _snapshot_matches_counters(payload, generation=generation, epoch=epoch):
+            return None
+        return payload
+    payload = _read_memory(_memory_companies, company_id)
+    if payload is None:
+        return None
+    if not _snapshot_matches_counters(payload, generation=_memory_gen(_memory_company_gens, int(company_id)), epoch=0):
+        return None
+    return payload
 
 
-def store_user_snapshot(user: User) -> None:
+def store_user_snapshot(user: User, expected_gen: Optional[int] = None) -> None:
     if user is None or user.id is None:
         return
     payload = snapshot_user(user)
     if not cache_payload_is_safe(payload):
         return
-    if redis_is_healthy():
-        redis_setex(user_cache_key(user.id), _ttl(), sign_cache_payload(payload))
+    if redis_configured():
+        generation = current_user_generation(user.id) if expected_gen is None else expected_gen
+        epoch = current_auth_epoch()
+        if generation is None or epoch is None:
+            return
+        if expected_gen is not None and generation != expected_gen:
+            return
+        payload = _stamp_freshness(payload, generation=int(generation), epoch=int(epoch))
+        redis_setex_if_gen(
+            user_gen_key(user.id),
+            user_cache_key(user.id),
+            int(generation),
+            _ttl(),
+            sign_cache_payload(payload),
+        )
         return
-    _write_memory(_memory_users, int(user.id), payload)
+    generation = _memory_gen(_memory_user_gens, int(user.id))
+    if expected_gen is not None and generation != expected_gen:
+        return
+    payload = _stamp_freshness(payload, generation=int(generation), epoch=0)
+    _write_memory(_memory_users, int(user.id), sign_cache_payload(payload))
 
 
-def store_company_snapshot(company: Company) -> None:
+def store_company_snapshot(company: Company, expected_gen: Optional[int] = None) -> None:
     if company is None or company.id is None:
         return
     payload = snapshot_company(company)
-    if redis_is_healthy():
-        redis_setex(company_cache_key(company.id), _ttl(), sign_cache_payload(payload))
+    if redis_configured():
+        generation = current_company_generation(company.id) if expected_gen is None else expected_gen
+        epoch = current_auth_epoch()
+        if generation is None or epoch is None:
+            return
+        if expected_gen is not None and generation != expected_gen:
+            return
+        payload = _stamp_freshness(payload, generation=int(generation), epoch=int(epoch))
+        redis_setex_if_gen(
+            company_gen_key(company.id),
+            company_cache_key(company.id),
+            int(generation),
+            _ttl(),
+            sign_cache_payload(payload),
+        )
         return
-    _write_memory(_memory_companies, int(company.id), payload)
+    generation = _memory_gen(_memory_company_gens, int(company.id))
+    if expected_gen is not None and generation != expected_gen:
+        return
+    payload = _stamp_freshness(payload, generation=int(generation), epoch=0)
+    _write_memory(_memory_companies, int(company.id), sign_cache_payload(payload))
 
 
 def user_from_snapshot(snapshot: Dict[str, Any]) -> Optional[User]:
@@ -362,9 +540,10 @@ def load_user_for_auth(db: Session, user_id: int) -> Optional[User]:
         cached = _attach_cached_user(db, snapshot)
         if cached is not None:
             return cached
+    expected_gen = current_user_generation(user_id)
     user = db.query(User).filter(User.id == user_id).first()
     if user is not None:
-        store_user_snapshot(user)
+        store_user_snapshot(user, expected_gen=expected_gen)
     return user
 
 
@@ -373,10 +552,11 @@ def company_is_active(db: Session, company_id: int) -> Optional[bool]:
     snapshot = get_cached_company_snapshot(company_id)
     if snapshot is not None and "is_active" in snapshot:
         return bool(snapshot["is_active"])
+    expected_gen = current_company_generation(company_id)
     company = db.query(Company).filter(Company.id == company_id).first()
     if company is None:
         return None
-    store_company_snapshot(company)
+    store_company_snapshot(company, expected_gen=expected_gen)
     return bool(company.is_active)
 
 

@@ -87,3 +87,55 @@ def test_second_caller_gets_fallback_while_reconnect_in_flight(monkeypatch):
     assert first_result.get("client") is None
     reset_sync_redis_for_tests()
     monkeypatch.setattr(settings, "REDIS_URL", None)
+
+
+def test_delete_waits_for_reconnect_and_removes_the_key(monkeypatch):
+    reset_sync_redis_for_tests()
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://127.0.0.1:1/0")
+    started = threading.Event()
+    release = threading.Event()
+    store = {"auth:user:1": "stale-snapshot"}
+
+    class LiveClient:
+        def ping(self):
+            started.set()
+            release.wait(timeout=2)
+            return True
+
+        def delete(self, *keys):
+            for key in keys:
+                store.pop(key, None)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(redis, "from_url", lambda *_args, **_kwargs: LiveClient())
+
+    first_result = {}
+
+    def _reconnect():
+        first_result["client"] = get_sync_redis()
+
+    worker = threading.Thread(target=_reconnect)
+    worker.start()
+    assert started.wait(timeout=1)
+
+    deleted = {}
+
+    def _delete():
+        deleted["ok"] = redis_support.redis_delete("auth:user:1")
+
+    deleter = threading.Thread(target=_delete)
+    deleter.start()
+    time.sleep(0.05)
+    assert deleter.is_alive()
+    assert "auth:user:1" in store
+
+    release.set()
+    worker.join(timeout=2)
+    deleter.join(timeout=2)
+    assert first_result.get("client") is not None
+    assert deleted.get("ok") is True
+    assert "auth:user:1" not in store
+    reset_sync_redis_for_tests()
+    monkeypatch.setattr(settings, "REDIS_URL", None)

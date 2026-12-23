@@ -16,14 +16,21 @@ the user and the company's active flag. A verified cache hit rebuilds those from
 an HMAC-SHA256 envelope under `auth:user:{id}` / `auth:company:{id}`
 (`AUTH_USER_CACHE_TTL_SECONDS`, default 15) and skips the primary-key read.
 Password hashes, PIN hashes, and badge `employee_id` are never stored; a handler
-that reads one of those fields reloads it from the live row. Unsigned JSON or a
-bad MAC is a miss. Role, active state, tenant, export and engineering grants, and
-the PIN-set stamp travel in the signed snapshot. Any ORM write to a user or
-company deletes the key after commit (and on rollback of a flushed write) so
-every worker misses before the next request can use the old value. When Redis is
-healthy a missing key is a miss; process memory is used only when Redis is
-unavailable. Tenant, active-user, PIN-session and company-active checks still
-run on the rebuilt identity.
+that reads one of those fields reloads it from the live row. Unsigned JSON, a
+bad MAC, an expired `exp`, or a generation that no longer matches
+`auth:user:gen:{id}` / `auth:company:gen:{id}` is a miss. Role, active state,
+tenant, export and engineering grants, and the PIN-set stamp travel in the
+signed snapshot together with `iat`, `exp`, and that generation. Any ORM write
+to a user or company bumps the generation and deletes the key after commit
+(and on rollback of a flushed write) so every worker misses before the next
+request can use the old value, and a captured envelope cannot be written back.
+When `REDIS_URL` is set, process memory is never used for authorization: a
+Redis outage, cooldown, or in-flight reconnect loads the live database row.
+Memory is the cache only when Redis is not configured. Deletes wait for an
+in-flight reconnect so invalidation is not skipped. A fill stores the snapshot
+only if the generation is unchanged since the database read. Tenant,
+active-user, PIN-session and company-active checks still run on the rebuilt
+identity.
 
 ### Login
 
@@ -18383,8 +18390,10 @@ The active company's own profile and self-managed settings. Mounted under `/comp
 > refuses any API token **403** (`API_TOKEN_FEATURE_FLAG`) before anything is read, is not an
 > MCP tool, and writes a **required** audit row (**503**, nothing changed, if it cannot be
 > written). Resolution is cached for `FEATURE_FLAG_CACHE_TTL_SECONDS` (default 30).
-> When Redis is healthy a missing key is a miss; process memory is used only when
-> Redis is unavailable. Cache invalidation runs after the write commits. Labor-cost
+> Redis values are HMAC-SHA256 envelopes keyed by `SECRET_KEY`; unsigned JSON or
+> a bad MAC is a miss. When Redis is healthy a missing key is a miss; process
+> memory is used only when Redis is unavailable. Cache invalidation runs after
+> the write commits. Labor-cost
 > callers pass the request session on a cache miss and do not open a second
 > `SessionLocal`. Callers that already passed `company_id` into
 > `labor_cost_service.is_labor_cost_rollup_enabled` / `is_approved_labor_required` pick up the

@@ -6,9 +6,10 @@ that have not yet threaded a tenant keep the old global behavior.
 
 When Redis is healthy it is the only cache: a missing key is a miss, even if
 this process still holds a local map. Process memory is used only when Redis
-is unavailable. A cache miss reads through the caller's session; it does not
-open a second ``SessionLocal``, and a database error is not swallowed into
-the install default.
+is unavailable. Redis values are HMAC-SHA256 envelopes keyed by
+``SECRET_KEY``; unsigned JSON or a bad MAC is a miss. A cache miss reads
+through the caller's session; it does not open a second ``SessionLocal``,
+and a database error is not swallowed into the install default.
 
 Invalidation runs after commit so a concurrent reader cannot refill Redis
 with the still-uncommitted (old) map.
@@ -16,11 +17,13 @@ with the still-uncommitted (old) map.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import threading
 import time
-from typing import Dict, Optional, Set
+from typing import Any, Dict, Optional, Set
 
 from sqlalchemy import event
 from sqlalchemy.orm import Session
@@ -38,6 +41,7 @@ KNOWN_FLAGS = (FLAG_LABOR_COST_ROLLUP, FLAG_REQUIRE_APPROVED_LABOR)
 
 _CACHE_PREFIX = "feature_flags:"
 _SESSION_COMPANIES = "werco_feature_flag_company_ids"
+_ENVELOPE_VERSION = 1
 _memory: Dict[int, tuple[float, Dict[str, bool]]] = {}
 _memory_lock = threading.Lock()
 _listeners_registered = False
@@ -59,6 +63,49 @@ def cache_key(company_id: int) -> str:
     return f"{_CACHE_PREFIX}{int(company_id)}"
 
 
+def _canonical_payload(payload: Dict[str, Any]) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _mac_for(payload: Dict[str, Any]) -> str:
+    secret = (settings.SECRET_KEY or "").encode("utf-8")
+    return hmac.new(secret, _canonical_payload(payload).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def sign_flag_payload(payload: Dict[str, Any]) -> str:
+    envelope = {"v": _ENVELOPE_VERSION, "p": payload, "m": _mac_for(payload)}
+    return json.dumps(envelope, separators=(",", ":"), default=str)
+
+
+def verify_flag_envelope(raw: Optional[str], company_id: int) -> Optional[Dict[str, bool]]:
+    if not raw:
+        return None
+    try:
+        envelope = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(envelope, dict):
+        return None
+    payload = envelope.get("p")
+    mac = envelope.get("m")
+    if envelope.get("v") != _ENVELOPE_VERSION or not isinstance(payload, dict) or not isinstance(mac, str):
+        return None
+    if not hmac.compare_digest(mac, _mac_for(payload)):
+        return None
+    if payload.get("company_id") != company_id:
+        return None
+    try:
+        expires_at = int(payload["exp"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if expires_at <= int(time.time()):
+        return None
+    flags = payload.get("flags")
+    if not isinstance(flags, dict):
+        return None
+    return {str(k): bool(v) for k, v in flags.items()}
+
+
 def invalidate_company_feature_flags(company_id: int) -> None:
     redis_delete(cache_key(company_id))
     with _memory_lock:
@@ -76,17 +123,7 @@ def clear_feature_flag_cache_for_tests() -> None:
 def _read_cache(company_id: int) -> Optional[Dict[str, bool]]:
     healthy, raw = redis_read(cache_key(company_id))
     if healthy:
-        if not raw:
-            return None
-        try:
-            payload = json.loads(raw)
-            if isinstance(payload, dict) and payload.get("company_id") == company_id:
-                flags = payload.get("flags")
-                if isinstance(flags, dict):
-                    return {str(k): bool(v) for k, v in flags.items()}
-        except (TypeError, ValueError):
-            return None
-        return None
+        return verify_flag_envelope(raw, company_id)
     now = time.monotonic()
     with _memory_lock:
         entry = _memory.get(company_id)
@@ -98,9 +135,15 @@ def _read_cache(company_id: int) -> Optional[Dict[str, bool]]:
 
 
 def _write_cache(company_id: int, flags: Dict[str, bool]) -> None:
-    payload = json.dumps({"company_id": company_id, "flags": flags})
+    now = int(time.time())
+    payload = {
+        "company_id": int(company_id),
+        "flags": dict(flags),
+        "iat": now,
+        "exp": now + _ttl(),
+    }
     if redis_is_healthy():
-        redis_setex(cache_key(company_id), _ttl(), payload)
+        redis_setex(cache_key(company_id), _ttl(), sign_flag_payload(payload))
         return
     with _memory_lock:
         _memory[company_id] = (time.monotonic() + _ttl(), dict(flags))

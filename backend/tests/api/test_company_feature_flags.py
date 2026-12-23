@@ -25,6 +25,11 @@ class FakeRedis:
         for key in keys:
             self.store.pop(key, None)
 
+    def incr(self, key):
+        nxt = int(self.store.get(key) or 0) + 1
+        self.store[key] = str(nxt)
+        return nxt
+
     def ping(self):
         return True
 
@@ -98,7 +103,7 @@ def test_healthy_redis_miss_does_not_serve_process_memory(db_session, monkeypatc
         {FLAG_LABOR_COST_ROLLUP: True, "require_approved_labor_for_cost": False},
     )
     fake = FakeRedis()
-    monkeypatch.setattr("app.core.redis_support.get_sync_redis", lambda: fake)
+    monkeypatch.setattr("app.core.redis_support.get_sync_redis", lambda wait=False: fake)
     # Redis is healthy and the key is absent: the stale local map must not win.
     assert resolved_flags(1, db=db_session)[FLAG_LABOR_COST_ROLLUP] is False
 
@@ -138,3 +143,56 @@ def test_flag_invalidation_waits_for_commit(db_session):
     assert resolved_flags(1, db=db_session)[FLAG_LABOR_COST_ROLLUP] is False
     db_session.commit()
     assert resolved_flags(1, db=db_session)[FLAG_LABOR_COST_ROLLUP] is True
+
+
+def test_tampered_unsigned_flag_cache_cannot_flip_labor_flags(db_session, monkeypatch):
+    import json
+
+    from app.services.feature_flag_service import cache_key, sign_flag_payload
+
+    fake = FakeRedis()
+    monkeypatch.setattr("app.core.redis_support.get_sync_redis", lambda wait=False: fake)
+    assert resolved_flags(1, db=db_session)[FLAG_LABOR_COST_ROLLUP] is False
+
+    fake.store[cache_key(1)] = json.dumps(
+        {
+            "company_id": 1,
+            "flags": {
+                FLAG_LABOR_COST_ROLLUP: True,
+                "require_approved_labor_for_cost": True,
+            },
+        }
+    )
+    clear_feature_flag_cache_for_tests()
+    fake.store[cache_key(1)] = json.dumps(
+        {
+            "company_id": 1,
+            "flags": {
+                FLAG_LABOR_COST_ROLLUP: True,
+                "require_approved_labor_for_cost": True,
+            },
+        }
+    )
+    flags = resolved_flags(1, db=db_session)
+    assert flags[FLAG_LABOR_COST_ROLLUP] is False
+    assert flags["require_approved_labor_for_cost"] is False
+
+    signed = json.loads(
+        sign_flag_payload(
+            {
+                "company_id": 1,
+                "flags": {
+                    FLAG_LABOR_COST_ROLLUP: False,
+                    "require_approved_labor_for_cost": False,
+                },
+                "iat": 1,
+                "exp": 2**31 - 1,
+            }
+        )
+    )
+    signed["p"]["flags"][FLAG_LABOR_COST_ROLLUP] = True
+    fake.store[cache_key(1)] = json.dumps(signed)
+    flags = resolved_flags(1, db=db_session)
+    assert flags[FLAG_LABOR_COST_ROLLUP] is False
+    assert is_labor_cost_rollup_enabled(1, db=db_session) is False
+    assert is_approved_labor_required(1, db=db_session) is False

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import event, text
 
+from app.core.config import settings
 from app.core.floor_pin import AUTH_METHOD_PIN, floor_pin_stamp
 from app.core.security import create_access_token
 from app.models.company import Company
@@ -12,18 +13,19 @@ from app.models.document import DocumentAccessLevel
 from app.models.user import User, UserRole
 from app.services.access_identity import resolve_access_identity
 from app.services.auth_user_cache import (
-    _memory_companies,
-    _memory_users,
-    _write_memory,
     cache_payload_is_safe,
     company_cache_key,
     company_is_active,
+    current_user_generation,
     get_cached_user_snapshot,
+    invalidate_user_auth_cache,
     load_user_for_auth,
     sign_cache_payload,
     snapshot_user,
+    store_user_snapshot,
     user_cache_key,
     user_from_snapshot,
+    user_gen_key,
 )
 from app.services.document_access import can_view_document
 
@@ -35,12 +37,31 @@ class FakeRedis:
     def get(self, key):
         return self.store.get(key)
 
+    def set(self, key, value):
+        self.store[key] = value
+
     def setex(self, key, _ttl, value):
         self.store[key] = value
+
+    def incr(self, key):
+        nxt = int(self.store.get(key) or 0) + 1
+        self.store[key] = str(nxt)
+        return nxt
 
     def delete(self, *keys):
         for key in keys:
             self.store.pop(key, None)
+
+    def eval(self, _script, _numkeys, gen_key, cache_key, expected_gen, ttl, value):
+        current = self.store.get(gen_key)
+        if current is None:
+            if str(expected_gen) != "0":
+                return 0
+            self.store[gen_key] = "0"
+        elif str(current) != str(expected_gen):
+            return 0
+        self.setex(cache_key, ttl, value)
+        return 1
 
     def ping(self):
         return True
@@ -51,7 +72,8 @@ class FakeRedis:
 
 def _use_fake_redis(monkeypatch):
     fake = FakeRedis()
-    monkeypatch.setattr("app.core.redis_support.get_sync_redis", lambda: fake)
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://fake/0")
+    monkeypatch.setattr("app.core.redis_support.get_sync_redis", lambda wait=False: fake)
     return fake
 
 
@@ -224,9 +246,6 @@ def test_redis_snapshot_omits_secrets_and_is_signed(db_session, test_user, monke
 
 def test_healthy_redis_miss_does_not_use_process_memory(db_session, test_user, monkeypatch):
     load_user_for_auth(db_session, test_user.id)
-    stale = snapshot_user(test_user)
-    stale["role"] = UserRole.ADMIN.value
-    _write_memory(_memory_users, test_user.id, stale)
     assert get_cached_user_snapshot(test_user.id) is not None
 
     fake = _use_fake_redis(monkeypatch)
@@ -250,7 +269,6 @@ def _simulate_other_worker_user_write(db_session, fake, user_id, sql, params):
     db_session.execute(text(sql), params)
     db_session.commit()
     fake.store.pop(user_cache_key(user_id), None)
-    _write_memory(_memory_users, user_id, stale)
     db_session.expunge_all()
 
 
@@ -352,14 +370,12 @@ def test_company_deactivation_on_another_worker_cannot_keep_the_company_active(d
     company_id = test_user.company_id
     payload = {"user_id": str(user_id), "company_id": company_id}
     resolve_access_identity(db_session, payload)
-    stale_company = {"id": company_id, "is_active": True}
     db_session.execute(
         text("UPDATE companies SET is_active = 0 WHERE id = :id"),
         {"id": company_id},
     )
     db_session.commit()
     fake.store.pop(company_cache_key(company_id), None)
-    _write_memory(_memory_companies, company_id, stale_company)
     db_session.expunge_all()
 
     try:
@@ -467,3 +483,83 @@ def test_export_grant_comes_from_the_verified_snapshot_or_live_row(db_session, t
         {"access_level": DocumentAccessLevel.EXPORT_CONTROLLED.value, "company_id": test_user.company_id},
     )()
     assert can_view_document(live, document) is False
+
+
+def test_redis_outage_does_not_authorize_leftover_process_memory(db_session, test_user, monkeypatch):
+    from app.services import auth_user_cache
+
+    user_id = test_user.id
+    original_role = test_user.role
+    load_user_for_auth(db_session, user_id)
+    stale = snapshot_user(test_user)
+    stale["role"] = UserRole.ADMIN.value
+    stale["gen"] = 0
+    stale["epoch"] = 0
+    stale["iat"] = 1
+    stale["exp"] = 2**31 - 1
+    auth_user_cache._write_memory(auth_user_cache._memory_users, user_id, sign_cache_payload(stale))
+
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://fake/0")
+    monkeypatch.setattr("app.core.redis_support.get_sync_redis", lambda wait=False: None)
+
+    db_session.execute(
+        text("UPDATE users SET role = :role WHERE id = :id"),
+        {"role": UserRole.VIEWER.name, "id": user_id},
+    )
+    db_session.commit()
+    db_session.expunge_all()
+
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded.role == UserRole.VIEWER
+    assert reloaded.role != original_role
+    assert get_cached_user_snapshot(user_id) is None
+
+
+def test_replayed_signed_envelope_is_rejected_after_invalidation(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+    captured = fake.store[user_cache_key(user_id)]
+    assert captured
+
+    test_user.role = UserRole.VIEWER
+    db_session.commit()
+    fake.store[user_cache_key(user_id)] = captured
+    db_session.expunge_all()
+
+    assert get_cached_user_snapshot(user_id) is None
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded.role == UserRole.VIEWER
+
+
+def test_fill_after_invalidation_does_not_restore_the_old_snapshot(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    expected_gen = current_user_generation(user_id)
+    stale_user = db_session.query(User).filter(User.id == user_id).first()
+    assert stale_user is not None
+    original_role = stale_user.role
+
+    test_user.role = UserRole.VIEWER
+    db_session.commit()
+    store_user_snapshot(stale_user, expected_gen=expected_gen)
+
+    assert get_cached_user_snapshot(user_id) is None
+    assert fake.store.get(user_cache_key(user_id)) is None
+    db_session.expunge_all()
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded.role == UserRole.VIEWER
+    assert reloaded.role != original_role
+    cached = get_cached_user_snapshot(user_id)
+    assert cached["role"] == UserRole.VIEWER.value
+    assert fake.store.get(user_gen_key(user_id)) is not None
+
+
+def test_invalidation_still_deletes_when_redis_client_is_available(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+    assert fake.store.get(user_cache_key(user_id))
+    invalidate_user_auth_cache(user_id)
+    assert fake.store.get(user_cache_key(user_id)) is None
+    assert int(fake.store.get(user_gen_key(user_id)) or 0) >= 1

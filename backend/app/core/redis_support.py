@@ -10,9 +10,10 @@ A failed connect is retried after a short cooldown. A first failure must not
 disable Redis for the life of the process.
 
 Reconnect and ping run without holding callers that should fail open. A
-second caller that arrives while a reconnect is in flight gets ``None``
+second reader that arrives while a reconnect is in flight gets ``None``
 immediately and uses the in-process fallback, so a stalled Redis cannot
-stall authenticated requests.
+stall authenticated requests. Deletes wait for that reconnect: skipping an
+authorization-cache invalidation would leave a stale snapshot in Redis.
 """
 
 from __future__ import annotations
@@ -27,14 +28,37 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 _RETRY_COOLDOWN_SECONDS = 1.0
+_DELETE_WAIT_SECONDS = 2.0
 
 _lock = threading.Lock()
 _client = None
 _failed_at = 0.0
+_auth_invalidation_failed = False
 
 
-def get_sync_redis():
-    """Return a decode-responses Redis client, or ``None`` when Redis is unavailable."""
+def redis_configured() -> bool:
+    return bool(settings.REDIS_URL)
+
+
+def mark_auth_invalidation_failed() -> None:
+    global _auth_invalidation_failed
+    _auth_invalidation_failed = True
+
+
+def consume_auth_invalidation_failed() -> bool:
+    global _auth_invalidation_failed
+    failed = _auth_invalidation_failed
+    _auth_invalidation_failed = False
+    return failed
+
+
+def get_sync_redis(*, wait: bool = False):
+    """Return a decode-responses Redis client, or ``None`` when Redis is unavailable.
+
+    ``wait=False`` (reads, rate limits) returns immediately if another thread is
+    connecting. ``wait=True`` (cache invalidation) waits for that connect so a
+    delete is not skipped.
+    """
     global _client, _failed_at
     if not settings.REDIS_URL:
         return None
@@ -43,9 +67,8 @@ def get_sync_redis():
     now = time.monotonic()
     if _failed_at and (now - _failed_at) < _RETRY_COOLDOWN_SECONDS:
         return None
-    # Do not wait on a reconnect. Auth and cache callers fail open to the
-    # in-process fallback while another thread is connecting or pinging.
-    if not _lock.acquire(blocking=False):
+    acquired = _lock.acquire(blocking=True, timeout=_DELETE_WAIT_SECONDS) if wait else _lock.acquire(blocking=False)
+    if not acquired:
         return None
     try:
         if _client is not None:
@@ -66,6 +89,12 @@ def get_sync_redis():
             client.ping()
             _client = client
             _failed_at = 0.0
+            if consume_auth_invalidation_failed():
+                try:
+                    client.incr("auth:epoch")
+                except Exception as exc:
+                    mark_auth_invalidation_failed()
+                    logger.warning("Auth cache epoch bump failed after Redis reconnect (%s)", exc)
             return _client
         except Exception as exc:
             _failed_at = time.monotonic()
@@ -77,7 +106,7 @@ def get_sync_redis():
 
 def reset_sync_redis_for_tests() -> None:
     """Drop the cached client so a test can swap ``REDIS_URL`` or recover from a failure."""
-    global _client, _failed_at
+    global _client, _failed_at, _auth_invalidation_failed
     with _lock:
         if _client is not None:
             try:
@@ -86,6 +115,7 @@ def reset_sync_redis_for_tests() -> None:
                 pass
         _client = None
         _failed_at = 0.0
+        _auth_invalidation_failed = False
 
 
 def redis_is_healthy() -> bool:
@@ -128,13 +158,75 @@ def redis_setex(key: str, ttl_seconds: int, value: str) -> bool:
         return False
 
 
-def redis_delete(*keys: str) -> None:
-    if not keys:
-        return
+def redis_incr(key: str) -> Optional[int]:
+    client = get_sync_redis(wait=True)
+    if client is None:
+        if redis_configured():
+            mark_auth_invalidation_failed()
+        return None
+    try:
+        return int(client.incr(key))
+    except Exception as exc:
+        logger.warning("Redis INCR failed for %s: %s", key, exc)
+        if redis_configured():
+            mark_auth_invalidation_failed()
+        return None
+
+
+_FILL_IF_GEN_LUA = """
+local gen = redis.call('GET', KEYS[1])
+if gen == false then
+  if ARGV[1] ~= '0' then return 0 end
+  redis.call('SET', KEYS[1], '0')
+elseif gen ~= ARGV[1] then
+  return 0
+end
+redis.call('SETEX', KEYS[2], ARGV[2], ARGV[3])
+return 1
+"""
+
+
+def redis_setex_if_gen(gen_key: str, cache_key: str, expected_gen: int, ttl_seconds: int, value: str) -> bool:
+    """Store ``value`` only when ``gen_key`` still equals ``expected_gen``."""
     client = get_sync_redis()
     if client is None:
-        return
+        return False
+    try:
+        if hasattr(client, "eval"):
+            stored = client.eval(
+                _FILL_IF_GEN_LUA, 2, gen_key, cache_key, str(int(expected_gen)), int(ttl_seconds), value
+            )
+            return int(stored or 0) == 1
+        current = client.get(gen_key)
+        if current is None:
+            if int(expected_gen) != 0:
+                return False
+            if hasattr(client, "set"):
+                client.set(gen_key, "0")
+            else:
+                client.setex(gen_key, max(int(ttl_seconds), 1), "0")
+        elif str(current) != str(int(expected_gen)):
+            return False
+        client.setex(cache_key, ttl_seconds, value)
+        return True
+    except Exception as exc:
+        logger.warning("Redis conditional SETEX failed for %s: %s", cache_key, exc)
+        return False
+
+
+def redis_delete(*keys: str) -> bool:
+    if not keys:
+        return True
+    client = get_sync_redis(wait=True)
+    if client is None:
+        if redis_configured():
+            mark_auth_invalidation_failed()
+        return False
     try:
         client.delete(*keys)
+        return True
     except Exception as exc:
         logger.warning("Redis DELETE failed for %s: %s", keys, exc)
+        if redis_configured():
+            mark_auth_invalidation_failed()
+        return False
