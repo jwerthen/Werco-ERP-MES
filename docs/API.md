@@ -3380,6 +3380,10 @@ company-scoped.
 > `quality_drawing` | `supervisor`, optional `raised_via` / `source`) holds the operation and
 > files or flags an OPEN blocker; `GET /shop-floor/andon` and `GET /work-order-blockers/andon`
 > list unresolved calls with `escalation_tier`, `elapsed_seconds`, `responded_at`.
+> Andon calls (rows with both `raised_via` and `sla_minutes`) are listed ahead of
+> ordinary holds. Every unresolved Andon call is returned, so a newly raised
+> call stays on the live board when older holds would otherwise fill the
+> 100-row hold cap.
 > `title` is caller-supplied free text. A badge-minted crew-station token
 > (`scope="kiosk"`) still reads `GET /shop-floor/andon` and the raise response,
 > but the `title` key is omitted and `free_text_withheld` is `true`, the same

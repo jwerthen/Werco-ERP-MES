@@ -16,7 +16,8 @@ operation, and files or flags an open `WorkOrderBlocker`. The crew station uses 
 four buttons, then a badge scan so the badge holder is the audit actor. A crew-station
 badge token can call `GET /shop-floor/andon`, but the server omits each row's `title`
 (office-authored free text) and sets `free_text_withheld: true`, the same withholding as
-hold and resume payloads. Acknowledge, On My
+hold and resume payloads. The live board lists Andon calls ahead of ordinary holds and
+keeps every unresolved Andon call visible. Acknowledge, On My
 Way, and Resolve stay on the office Live Andon board (`/andon`) and Floor Exceptions.
 Each raise and each SLA escalation also pings the Admin Settings Andon always-notify
 list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`). Flagging an existing

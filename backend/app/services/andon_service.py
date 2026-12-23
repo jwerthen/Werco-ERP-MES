@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.time_utils import ensure_utc
@@ -64,20 +65,36 @@ class AndonService:
         self.db = db
 
     def list_active(self, *, company_id: int, limit: int = 100) -> List[WorkOrderBlocker]:
-        return (
-            self.db.query(WorkOrderBlocker)
-            .options(
-                joinedload(WorkOrderBlocker.work_order),
-                joinedload(WorkOrderBlocker.operation),
-            )
-            .filter(
-                WorkOrderBlocker.company_id == company_id,
-                WorkOrderBlocker.status.in_(UNRESOLVED_BLOCKER_STATUSES),
-            )
-            .order_by(WorkOrderBlocker.escalation_tier.desc(), WorkOrderBlocker.reported_at.asc())
-            .limit(limit)
-            .all()
+        """Live board rows: every unresolved Andon call, then ordinary holds.
+
+        Andon calls are rows with both ``raised_via`` and ``sla_minutes``. They
+        are listed ahead of ordinary holds so a newly raised tier-0 call stays
+        visible when older holds would otherwise fill ``limit``. If Andon calls
+        alone exceed ``limit``, every Andon call is still returned.
+        """
+        query = self.db.query(WorkOrderBlocker).options(
+            joinedload(WorkOrderBlocker.work_order),
+            joinedload(WorkOrderBlocker.operation),
         )
+        unresolved = (
+            WorkOrderBlocker.company_id == company_id,
+            WorkOrderBlocker.status.in_(UNRESOLVED_BLOCKER_STATUSES),
+        )
+        andon = and_(
+            WorkOrderBlocker.raised_via.isnot(None),
+            WorkOrderBlocker.sla_minutes.isnot(None),
+        )
+        ordinary = or_(
+            WorkOrderBlocker.raised_via.is_(None),
+            WorkOrderBlocker.sla_minutes.is_(None),
+        )
+        order = (WorkOrderBlocker.escalation_tier.desc(), WorkOrderBlocker.reported_at.asc())
+        andon_rows = query.filter(*unresolved, andon).order_by(*order).all()
+        remaining = max(0, limit - len(andon_rows))
+        hold_rows = []
+        if remaining:
+            hold_rows = query.filter(*unresolved, ordinary).order_by(*order).limit(remaining).all()
+        return andon_rows + hold_rows
 
     def raise_call(
         self,

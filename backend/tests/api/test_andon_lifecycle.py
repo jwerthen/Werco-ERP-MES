@@ -157,6 +157,47 @@ def test_kiosk_token_andon_board_omits_office_titles(client, db_session, test_co
     assert fenced.status_code == 403
 
 
+def test_live_board_keeps_new_andon_when_older_holds_fill_the_cap(
+    client, db_session, test_company, operator_headers, manager_headers
+):
+    """A new Andon call stays on the board after more than 100 older open holds."""
+    wo, op = _shop(db_session, test_company.id)
+    old = datetime.utcnow() - timedelta(hours=2)
+    for index in range(101):
+        db_session.add(
+            WorkOrderBlocker(
+                company_id=test_company.id,
+                work_order_id=wo.id,
+                operation_id=None,
+                category="material_missing",
+                severity="medium",
+                status=WorkOrderBlockerStatus.OPEN.value,
+                title=f"Ordinary hold {index}",
+                reported_at=old,
+            )
+        )
+    db_session.commit()
+
+    raised = client.post(
+        "/api/v1/shop-floor/andon/raise",
+        json={"operation_id": op.id, "button": "supervisor", "raised_via": "kiosk"},
+        headers=operator_headers,
+    )
+    assert raised.status_code == 200, raised.text
+    call_id = raised.json()["id"]
+
+    shop_board = client.get("/api/v1/shop-floor/andon", headers=operator_headers)
+    office_board = client.get("/api/v1/work-order-blockers/andon", headers=manager_headers)
+    assert shop_board.status_code == 200, shop_board.text
+    assert office_board.status_code == 200, office_board.text
+    shop_ids = [row["id"] for row in shop_board.json()]
+    office_ids = [row["id"] for row in office_board.json()]
+    assert call_id in shop_ids
+    assert call_id in office_ids
+    assert shop_ids[0] == call_id
+    assert office_ids[0] == call_id
+
+
 def test_respond_stamps_on_my_way(client, db_session, test_company, operator_headers, manager_headers, test_user):
     _wo, op = _shop(db_session, test_company.id)
     raised = client.post(
