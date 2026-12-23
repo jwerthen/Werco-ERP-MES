@@ -369,6 +369,146 @@ def test_flagging_hold_notifies_always_notify_without_second_hold_alert(db_sessi
     )
 
 
+def test_later_operation_hold_still_notifies_same_operation(db_session, test_company, monkeypatch):
+    _patch_dispatch(monkeypatch)
+    supervisor = _user(db_session, "lead@example.test", role=UserRole.SUPERVISOR)
+    actor = _user(db_session, "op@example.test", role=UserRole.OPERATOR)
+
+    def hold_event():
+        return OperationalEvent(
+            company_id=test_company.id,
+            event_type="operation_hold",
+            source_module="shop_floor",
+            entity_type="work_order_operation",
+            entity_id=77,
+            user_id=actor.id,
+            severity="medium",
+            event_payload={"operation_name": "Nest cut"},
+        )
+
+    asyncio.run(dispatch_for_event(db_session, hold_event()))
+    db_session.flush()
+    asyncio.run(dispatch_for_event(db_session, hold_event()))
+    db_session.flush()
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == supervisor.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 2
+    )
+
+
+def _tracking_reserve(monkeypatch):
+    seen = set()
+
+    async def reserve(event_key, related_type, related_id, user_id, channel, scope=""):
+        key = (event_key, scope, related_type, related_id, user_id, channel)
+        if key in seen:
+            dispatch._DEDUP_LOST.set(True)
+            return False
+        seen.add(key)
+        held = dispatch._DEDUP_KEYS_HELD.get()
+        if held is not None:
+            held.append(key)
+        return True
+
+    async def release():
+        held = dispatch._DEDUP_KEYS_HELD.get() or []
+        for key in list(held):
+            seen.discard(key)
+        held.clear()
+
+    monkeypatch.setattr(dispatch, "enqueue_job", AsyncMock())
+    monkeypatch.setattr(dispatch, "_dedup_reserve", reserve)
+    monkeypatch.setattr(dispatch, "release_held_dedup_keys", release)
+    import app.jobs.notification_jobs as njobs
+
+    monkeypatch.setattr(njobs, "release_held_dedup_keys", release)
+    return seen
+
+
+def test_rolled_back_flag_does_not_silence_hold_alert(db_session, test_company, monkeypatch):
+    import app.jobs.notification_jobs as njobs
+
+    _tracking_reserve(monkeypatch)
+    monkeypatch.setattr(njobs, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(db_session, "close", lambda: None)
+    supervisor = _user(db_session, "lead@example.test", role=UserRole.SUPERVISOR)
+    junior = _user(db_session, "jmw@wercomfg.com", role=UserRole.OPERATOR)
+    actor = _user(db_session, "op@example.test", role=UserRole.OPERATOR)
+    flagged = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_created",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=24,
+        user_id=actor.id,
+        severity="high",
+        event_payload={
+            "andon": True,
+            "upgraded_from_hold": True,
+            "title": "Material missing",
+            "category": "material_missing",
+        },
+    )
+    hold = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_created",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=24,
+        user_id=actor.id,
+        severity="high",
+        event_payload={"title": "Material missing", "category": "material_missing"},
+    )
+    db_session.add_all([flagged, hold])
+    db_session.commit()
+
+    real_commit = db_session.commit
+    fail_once = {"armed": True}
+
+    def flaky_commit():
+        if fail_once["armed"]:
+            fail_once["armed"] = False
+            raise RuntimeError("flag dispatch rolled back")
+        return real_commit()
+
+    monkeypatch.setattr(db_session, "commit", flaky_commit)
+    try:
+        asyncio.run(njobs.dispatch_notification_task(flagged.id))
+        raise AssertionError("flag dispatch should have rolled back")
+    except RuntimeError:
+        pass
+    db_session.refresh(flagged)
+    assert flagged.notified_at is None
+
+    hold_result = asyncio.run(njobs.dispatch_notification_task(hold.id))
+    assert hold_result["dispatched"] is True
+    db_session.refresh(hold)
+    assert hold.notified_at is not None
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == supervisor.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 1
+    )
+
+    flag_result = asyncio.run(njobs.dispatch_notification_task(flagged.id))
+    assert flag_result["dispatched"] is True
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == supervisor.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 1
+    )
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == junior.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 1
+    )
+
+
 def test_labor_ai_events_stay_off_the_email_recipient_list():
     from app.services.notification_catalog import LABOR_AI_IN_APP_ONLY_EVENTS
     from app.services.notification_email_recipients import EMAIL_EVENTS

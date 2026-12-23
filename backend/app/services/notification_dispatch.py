@@ -52,6 +52,7 @@ enqueued with ``await enqueue_job(...)``; never ``enqueue_job_best_effort`` (whi
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Sequence
@@ -87,6 +88,8 @@ logger = logging.getLogger(__name__)
 # the enqueue-vs-sweeper race, and multiple emits within one flow. Best-effort: if
 # Redis is down we skip dedup (the notified_at marker still bounds duplicates).
 _DEDUP_WINDOW_SECONDS = 300
+_DEDUP_KEYS_HELD: ContextVar[Optional[List[str]]] = ContextVar("notify_dedup_keys", default=None)
+_DEDUP_LOST: ContextVar[bool] = ContextVar("notify_dedup_lost", default=False)
 
 # Delay applied to the SMS send job so the NotificationLog row the dispatcher creates
 # for it is committed before the job reads it (see _dispatch_sms).
@@ -549,10 +552,51 @@ async def _dedup_reserve(event_key: str, related_type, related_id, user_id: int,
         scoped = f"{event_key}:{scope}" if scope else event_key
         key = f"werco:notify:dedup:{scoped}:{related_type}:{related_id}:{user_id}:{channel}"
         result = await redis.set(key, "1", ex=_DEDUP_WINDOW_SECONDS, nx=True)
-        return bool(result)
+        if result:
+            held = _DEDUP_KEYS_HELD.get()
+            if held is not None:
+                held.append(key)
+            return True
+        _DEDUP_LOST.set(True)
+        return False
     except Exception:  # pragma: no cover - dedup is best-effort
         logger.debug("notification dedup check failed (continuing without dedup)", exc_info=True)
         return True
+
+
+def begin_dedup_tracking() -> tuple:
+    """Start recording Redis slots reserved by this dispatch attempt."""
+    return _DEDUP_KEYS_HELD.set([]), _DEDUP_LOST.set(False)
+
+
+def end_dedup_tracking(tokens: tuple) -> None:
+    keys_token, lost_token = tokens
+    _DEDUP_KEYS_HELD.reset(keys_token)
+    _DEDUP_LOST.reset(lost_token)
+
+
+def dedup_reservation_lost() -> bool:
+    return bool(_DEDUP_LOST.get())
+
+
+async def release_held_dedup_keys() -> None:
+    """Drop Redis slots reserved by a dispatch that did not commit.
+
+    A rolled-back flag must not keep the ordinary-hold slot, or the hold
+    dispatch and the flag retry both lose it and the original audience gets
+    neither alert.
+    """
+    keys = list(_DEDUP_KEYS_HELD.get() or [])
+    if not keys:
+        return
+    try:
+        redis = await get_redis_pool()
+        await redis.delete(*keys)
+    except Exception:  # pragma: no cover - dedup is best-effort
+        logger.debug("notification dedup release failed", exc_info=True)
+    held = _DEDUP_KEYS_HELD.get()
+    if held is not None:
+        held.clear()
 
 
 def _already_notified_blocker_created(db: Session, *, company_id: int, user_id: int, related_type, related_id) -> bool:
@@ -599,6 +643,67 @@ def _already_notified_blocker_created(db: Session, *, company_id: int, user_id: 
         if data.get("related_type") == related_type and data.get("related_id") == related_id:
             return True
     return False
+
+
+def blocker_created_alert_exists(db: Session, event) -> bool:
+    """True when any durable wo.blocker_created row already exists for this event's entity."""
+    related_type = getattr(event, "entity_type", None)
+    related_id = getattr(event, "entity_id", None)
+    company_id = getattr(event, "company_id", None)
+    if related_id is None or company_id is None:
+        return False
+    if (
+        db.query(Notification.id)
+        .filter(
+            Notification.company_id == company_id,
+            Notification.event_key == "wo.blocker_created",
+            Notification.related_type == related_type,
+            Notification.related_id == related_id,
+        )
+        .first()
+        is not None
+    ):
+        return True
+    if (
+        db.query(NotificationLog.id)
+        .filter(
+            NotificationLog.company_id == company_id,
+            NotificationLog.event_type == "wo.blocker_created",
+            NotificationLog.related_type == related_type,
+            NotificationLog.related_id == related_id,
+        )
+        .first()
+        is not None
+    ):
+        return True
+    digest_rows = (
+        db.query(DigestQueue)
+        .filter(
+            DigestQueue.company_id == company_id,
+            DigestQueue.event_type == "wo.blocker_created",
+        )
+        .all()
+    )
+    for row in digest_rows:
+        data = row.event_data or {}
+        if data.get("related_type") == related_type and data.get("related_id") == related_id:
+            return True
+    return False
+
+
+def should_retry_blocker_dispatch(db: Session, event, created: int) -> bool:
+    """Leave a hold or flag event pending when dedup lost and no alert committed.
+
+    An in-flight or rolled-back sibling can hold the Redis slot without a durable
+    row. Marking this event notified would silence the original audience.
+    """
+    if getattr(event, "event_type", None) != "work_order_blocker_created":
+        return False
+    if created:
+        return False
+    if not dedup_reservation_lost():
+        return False
+    return not blocker_created_alert_exists(db, event)
 
 
 def _skip_blocker_created_recipient(
@@ -1079,7 +1184,9 @@ async def dispatch_for_event(db: Session, event) -> int:
         dedup_scope="andon" if event_needs_always_notify(entry.event_key, event.event_payload) else "",
         skip_prior_blocker_audience=bool((event.event_payload or {}).get("upgraded_from_hold")),
         skip_already_notified_blocker=(
-            entry.event_key == "wo.blocker_created" and not bool((event.event_payload or {}).get("andon"))
+            event.event_type == "work_order_blocker_created"
+            and event.entity_type == "work_order_blocker"
+            and not bool((event.event_payload or {}).get("andon"))
         ),
         share_ordinary_hold_slot=bool((event.event_payload or {}).get("upgraded_from_hold")),
     )
