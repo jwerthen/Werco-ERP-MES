@@ -26,6 +26,7 @@ from app.services.auth_user_cache import (
     user_cache_key,
     user_from_snapshot,
     user_gen_key,
+    user_untrusted_key,
 )
 from app.services.document_access import can_view_document
 
@@ -563,3 +564,44 @@ def test_invalidation_still_deletes_when_redis_client_is_available(db_session, t
     invalidate_user_auth_cache(user_id)
     assert fake.store.get(user_cache_key(user_id)) is None
     assert int(fake.store.get(user_gen_key(user_id)) or 0) >= 1
+
+
+def test_failed_generation_bump_cannot_restore_the_old_snapshot(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+    expected_gen = current_user_generation(user_id)
+    stale_user = db_session.query(User).filter(User.id == user_id).first()
+    assert stale_user is not None
+    original_role = stale_user.role
+    captured = fake.store[user_cache_key(user_id)]
+
+    def _fail_incr(key):
+        raise RuntimeError("generation bump failed")
+
+    real_set = fake.set
+
+    def _fail_gen_set(key, value):
+        if ":gen:" in str(key):
+            raise RuntimeError("generation set failed")
+        return real_set(key, value)
+
+    fake.incr = _fail_incr
+    fake.set = _fail_gen_set
+    test_user.role = UserRole.VIEWER
+    db_session.commit()
+
+    # A reader that loaded the pre-change row must not write it back under the
+    # unchanged generation, and a replayed envelope must not authorize.
+    store_user_snapshot(stale_user, expected_gen=expected_gen)
+    fake.store[user_cache_key(user_id)] = captured
+    db_session.expunge_all()
+
+    assert fake.store.get(user_untrusted_key(user_id))
+    assert get_cached_user_snapshot(user_id) is None
+    reloaded = load_user_for_auth(db_session, user_id)
+    assert reloaded.role == UserRole.VIEWER
+    assert reloaded.role != original_role
+    cached = get_cached_user_snapshot(user_id)
+    if cached is not None:
+        assert cached["role"] == UserRole.VIEWER.value

@@ -28,9 +28,10 @@ When `REDIS_URL` is set, process memory is never used for authorization: a
 Redis outage, cooldown, or in-flight reconnect loads the live database row.
 Memory is the cache only when Redis is not configured. Deletes wait for an
 in-flight reconnect so invalidation is not skipped. A fill stores the snapshot
-only if the generation is unchanged since the database read. Tenant,
-active-user, PIN-session and company-active checks still run on the rebuilt
-identity.
+only if the generation is unchanged since the database read. If the generation
+bump fails, the row is marked untrusted and later fills cannot restore the old
+snapshot. Tenant, active-user, PIN-session and company-active checks still run
+on the rebuilt identity.
 
 ### Login
 

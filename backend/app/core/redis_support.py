@@ -146,15 +146,36 @@ def redis_get(key: str) -> Optional[str]:
     return value
 
 
-def redis_setex(key: str, ttl_seconds: int, value: str) -> bool:
-    client = get_sync_redis()
+def redis_setex(key: str, ttl_seconds: int, value: str, *, wait: bool = False) -> bool:
+    client = get_sync_redis(wait=wait)
     if client is None:
+        if wait and redis_configured():
+            mark_auth_invalidation_failed()
         return False
     try:
         client.setex(key, ttl_seconds, value)
         return True
     except Exception as exc:
         logger.warning("Redis SETEX failed for %s: %s", key, exc)
+        if wait and redis_configured():
+            mark_auth_invalidation_failed()
+        return False
+
+
+def redis_set(key: str, value: str) -> bool:
+    """Write ``key`` with no TTL. Used to poison a generation after a failed INCR."""
+    client = get_sync_redis(wait=True)
+    if client is None:
+        if redis_configured():
+            mark_auth_invalidation_failed()
+        return False
+    try:
+        client.set(key, value)
+        return True
+    except Exception as exc:
+        logger.warning("Redis SET failed for %s: %s", key, exc)
+        if redis_configured():
+            mark_auth_invalidation_failed()
         return False
 
 
