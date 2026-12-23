@@ -44,6 +44,7 @@ function renderCard(job: Partial<ActiveJob> = {}, props: Partial<React.Component
       onNest={noop}
       onInstructions={noop}
       onHold={noop}
+      onAndon={noop}
       onCheckOut={noop}
       onComplete={noop}
       disabled={false}

@@ -8,7 +8,7 @@ import type { EmailRecipientsSettings } from '../types/emailRecipients';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
-  default: { getEmailRecipients: jest.fn(), updateEmailRecipients: jest.fn() },
+  default: { getEmailRecipients: jest.fn(), updateEmailRecipients: jest.fn(), updateAndonAlwaysNotify: jest.fn() },
 }));
 const mockedApi = api as jest.Mocked<typeof api>;
 
@@ -20,6 +20,12 @@ const data: EmailRecipientsSettings = {
     { id: 4, name: 'Another User', email: 'another@example.test', is_active: true, email_deliverable: true },
     { id: 5, name: 'Badge Only', email: 'badge@users.example.test', is_active: true, email_deliverable: false },
   ],
+  andon_always_notify: {
+    user_ids: [3],
+    is_custom: false,
+    missing_default_emails: [],
+    default_emails: ['jmw@wercomfg.com'],
+  },
   events: [
     {
       event_key: 'wo.completed',
@@ -85,33 +91,35 @@ beforeEach(() => {
 it('opens from Admin Settings and checks exactly the three requested recipients', async () => {
   renderTab();
   expect(await screen.findByLabelText('Email type')).toHaveValue('wo.completed');
-  expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(3);
-  expect(screen.getByRole('checkbox', { name: /Avery Stone/ })).toBeChecked();
-  expect(screen.getByRole('checkbox', { name: /Jordan Reyes \(/ })).toBeChecked();
-  expect(screen.getByRole('checkbox', { name: /Jordan Reyes Jr/ })).toBeChecked();
-  expect(screen.getByRole('checkbox', { name: /Another User/ })).not.toBeChecked();
-  expect(screen.getByRole('checkbox', { name: /Badge Only/ })).toBeDisabled();
+  expect(screen.getAllByRole('checkbox', { checked: true, name: /^(?!Andon always notify)/ })).toHaveLength(3);
+  expect(screen.getByRole('checkbox', { name: 'Avery Stone (avery@example.test)' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Jordan Reyes (jordan@example.test)' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Jordan Reyes Jr. (jordan.jr@example.test)' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Another User (another@example.test)' })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Badge Only (badge@users.example.test)' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Save recipients' })).toBeDisabled();
 });
 
 it('keeps unsaved selections separate for each email and saves only the current list', async () => {
   renderTab();
   await screen.findByLabelText('Email type');
-  fireEvent.click(screen.getByRole('checkbox', { name: /Another User/ }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Another User (another@example.test)' }));
   fireEvent.change(screen.getByLabelText('Email type'), { target: { value: 'receipt.created' } });
-  expect(screen.getByRole('checkbox', { name: /Another User/ })).not.toBeChecked();
-  fireEvent.click(screen.getByRole('checkbox', { name: /Jordan Reyes Jr/ }));
+  expect(screen.getByRole('checkbox', { name: 'Another User (another@example.test)' })).not.toBeChecked();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Jordan Reyes Jr. (jordan.jr@example.test)' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save recipients' }));
   await waitFor(() => expect(mockedApi.updateEmailRecipients).toHaveBeenCalledWith('receipt.created', [1, 2]));
   await waitFor(() => expect(screen.getByLabelText('Email type')).toBeEnabled());
   fireEvent.change(screen.getByLabelText('Email type'), { target: { value: 'wo.completed' } });
-  expect(screen.getByRole('checkbox', { name: /Another User/ })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Another User (another@example.test)' })).toBeChecked();
 });
 
 it('supports disabling one email with an empty list', async () => {
   renderTab();
   await screen.findByLabelText('Email type');
-  screen.getAllByRole('checkbox', { checked: true }).forEach(checkbox => fireEvent.click(checkbox));
+  screen
+    .getAllByRole('checkbox', { checked: true, name: /^(?!Andon always notify)/ })
+    .forEach(checkbox => fireEvent.click(checkbox));
   expect(screen.getByText(/Nobody selected/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Save recipients' }));
   await waitFor(() => expect(mockedApi.updateEmailRecipients).toHaveBeenCalledWith('wo.completed', []));
@@ -121,10 +129,10 @@ it('retains selections on a save failure and allows retry', async () => {
   mockedApi.updateEmailRecipients.mockRejectedValueOnce(new Error('offline'));
   renderTab();
   await screen.findByLabelText('Email type');
-  fireEvent.click(screen.getByRole('checkbox', { name: /Another User/ }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Another User (another@example.test)' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save recipients' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not save email recipients');
-  expect(screen.getByRole('checkbox', { name: /Another User/ })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Another User (another@example.test)' })).toBeChecked();
   fireEvent.click(screen.getByRole('button', { name: 'Save recipients' }));
   await waitFor(() => expect(mockedApi.updateEmailRecipients).toHaveBeenCalledTimes(2));
 });
@@ -134,7 +142,7 @@ it('lets an admin replace an automatic audience with specific recipients', async
   await screen.findByLabelText('Email type');
   fireEvent.change(screen.getByLabelText('Email type'), { target: { value: 'ncr.created' } });
   fireEvent.click(screen.getByRole('button', { name: 'Choose specific recipients' }));
-  fireEvent.click(screen.getByRole('checkbox', { name: /Avery Stone/ }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Avery Stone (avery@example.test)' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save recipients' }));
   await waitFor(() => expect(mockedApi.updateEmailRecipients).toHaveBeenCalledWith('ncr.created', [1]));
 });
@@ -158,4 +166,16 @@ it('shows who each email reaches now and flags one that reaches nobody', async (
   expect(nobody).toHaveTextContent('Reaches nobody');
   expect(nobody).toHaveTextContent('chosen automatically by role and department');
   expect(nobody).toHaveTextContent('No one with a deliverable email address');
+});
+
+it('shows the Andon always-notify list and saves a change', async () => {
+  mockedApi.updateAndonAlwaysNotify.mockResolvedValue({
+    ...data,
+    andon_always_notify: { ...data.andon_always_notify!, user_ids: [3, 4], is_custom: true },
+  });
+  renderTab();
+  expect(await screen.findByTestId('andon-always-notify')).toHaveTextContent('Jordan Reyes Jr.');
+  fireEvent.click(screen.getByRole('checkbox', { name: /Andon always notify Another User/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save Andon always notify' }));
+  await waitFor(() => expect(mockedApi.updateAndonAlwaysNotify).toHaveBeenCalledWith([3, 4]));
 });

@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **849 tools** — 16 hand-written *convenience* tools plus
-**833 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **854 tools** — 16 hand-written *convenience* tools plus
+**838 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -523,7 +523,7 @@ joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_UNIT_OPERATIONS`). No e
 shadowed (847 tools). The new read joins the read-only catalog (8 convenience + **341** generated).
 See [API.md → Laser Nests](API.md#laser-nests).
 
-**Re-checked on 2026-12-22 after per-company feature flags** (migration 157): one generated
+**Re-checked on 2026-12-22 after per-company feature flags** (migration 159): one generated
 read was added — `GET /companies/me/feature-flags` — and the Admin write
 (`PUT /companies/me/feature-flags/{flag_key}`) joined `EXCLUDED_OPERATIONS` (§6.1,
 `catalog.FEATURE_FLAG_OPERATIONS`). No existing name shifted
@@ -539,6 +539,25 @@ reconciles), was added, and the two bulk draft writes (`POST /work-orders/bulk-c
 16 convenience + **833** generated, 17 shadowed (849 tools). The new read joins the read-only
 catalog (8 convenience + **342** generated). It is not on the AI-external allowlist. See
 [API.md → Work Orders](API.md#work-orders) → "Flow Cockpit".
+
+**Re-checked on 2026-12-22 after one-tap Andon with escalation SLAs** (Lean Phase 2a, migration
+`157`): five generated tools were added — `list_andon_calls` (`GET /shop-floor/andon`),
+`raise_andon_call` (`POST /shop-floor/andon/raise`), `list_andon_board`
+(`GET /work-order-blockers/andon`), `respond_andon_call`
+(`POST /work-order-blockers/{blocker_id}/respond`), and `update_andon_always_notify`
+(`PUT /admin/settings/andon-always-notify`). No existing name shifted
+(`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **837** generated, 17
+shadowed (853 tools). The two Andon reads join the read-only catalog (8 convenience +
+**344** generated). `update_andon_always_notify` carries the denied `Admin Settings` tag, so it
+stays off the read-only catalog. See [API.md](API.md) → Andon.
+
+**Re-checked on 2026-12-22 after merging one-tap Andon onto per-company feature flags**
+(migration 159): the feature-flag read `GET /companies/me/feature-flags` is the one generated
+tool this branch adds on top of Andon, and the Admin write stays in `EXCLUDED_OPERATIONS`.
+No existing name shifted (`--print-catalog` and `--print-catalog --read-only`): 16 convenience +
+**838** generated, 17 shadowed (854 tools). The feature-flag read sits under `Company Management`,
+which the read-only deny list carries, so the read-only catalog stays 8 convenience +
+**344** generated. See [API.md → Company (self-service)](API.md#company-self-service).
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -1346,7 +1365,7 @@ minus two further, named sets:
     reads stay tools: `list_users` carries each user's PIN state (never the PIN) and
     `get_my_company` the policy. See
     [API.md → Badge sign-on and the floor PIN](API.md#badge-sign-on-and-the-floor-pin-as9100d-852).
-  - The **per-company feature-flag write** (`catalog.FEATURE_FLAG_OPERATIONS`; migration 157):
+  - The **per-company feature-flag write** (`catalog.FEATURE_FLAG_OPERATIONS`; migration 159):
     `PUT /companies/me/feature-flags/{flag_key}`. Turning labor-cost rollup or the approved-labor
     cost filter on or off changes what the shop treats as cost truth, so it is a person's judgment.
     The route refuses every API token **403** (`app.core.credentials.API_TOKEN_FEATURE_FLAG`), and

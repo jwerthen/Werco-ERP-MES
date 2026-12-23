@@ -58,8 +58,8 @@ completed ERP actions. See [Hank task storage](DEPLOYMENT.md#hank-task-storage).
 set. Scheduled checks require changing the worker's existing production
 `WORKER_CRON_JOBS=none` to **`check_hank_watches_job`**, preserving every other disabled
 cron. No new variable or secret is introduced. Verify exact active release, fresh
-generic heartbeat, the one selected five-minute cron, and **17 of 18** suppressed
-crons (16 of 18 once `check_maintenance_due_job` is added). Verify one opted-in watch's check timestamp and owner-only in-app outcome;
+generic heartbeat, the one selected five-minute cron, and **18 of 19** suppressed
+crons (17 of 19 once `check_maintenance_due_job` is added). Verify one opted-in watch's check timestamp and owner-only in-app outcome;
 heartbeat health alone does not prove checks ran. **Check now** works independently
 of scheduling. Restore `none` to suspend scheduled checks while retaining evidence.
 See [Hank follow-up worker](DEPLOYMENT.md#hank-follow-up-worker).
@@ -776,8 +776,8 @@ is not verified** — read it on `werco-worker` → Variables first), and an all
 new cron, so the job never fires until it is added: set
 **`WORKER_CRON_JOBS=check_hank_watches_job,check_maintenance_due_job`** (or append the name to
 whatever allowlist is there) and redeploy the worker. Count the first run's overdue alerts first.
-Verify the worker's startup log lists `cron:check_maintenance_due_job -> next run …` (and `16 of 18
-cron jobs SUPPRESSED` for the two-job value since the Labor AI crons; `13 of 15` before). Before rolling the worker back to an older image,
+Verify the worker's startup log lists `cron:check_maintenance_due_job -> next run …` (and `17 of 19
+cron jobs SUPPRESSED` for the two-job value since the Andon SLA cron; `16 of 18` after Labor AI; `13 of 15` before). Before rolling the worker back to an older image,
 remove the name: an unknown name is a hard startup error. Counts, verification and stop steps are in
 [PM due and overdue alerts](DEPLOYMENT.md#pm-due-and-overdue-alerts).
 

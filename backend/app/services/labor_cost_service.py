@@ -38,7 +38,7 @@ def is_labor_cost_rollup_enabled(company_id: Optional[int] = None, db: Optional[
     """Whether completion should auto-populate actual hours/cost + sync JobCost.
 
     OPT-IN, default OFF (Batch 7 product decision). ``company_id`` resolves the
-    per-company override in ``company_feature_flags`` (migration 157); a missing
+    per-company override in ``company_feature_flags`` (migration 159); a missing
     row keeps ``settings.LABOR_COST_ROLLUP_ENABLED``. Omitting ``company_id``
     keeps the install-wide default so a caller that has not threaded a tenant
     cannot accidentally enable rollup for everyone. A cache miss reads through

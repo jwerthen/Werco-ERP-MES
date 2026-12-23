@@ -5,6 +5,7 @@ from app.api.endpoints import (
     ai_learning,
     ai_usage,
     analytics,
+    andon,
     api_tokens,
     audit,
     auth,
@@ -153,6 +154,8 @@ api_router.include_router(work_order_blockers.router, prefix="/work-order-blocke
 # this table, and "use template" only ever asks the duplicate service for a new DRAFT.
 api_router.include_router(work_order_templates.router, prefix="/work-order-templates", tags=["Work Order Templates"])
 api_router.include_router(shop_floor.router, prefix="/shop-floor", tags=["Shop Floor"])
+# One-tap Andon raise/list under /shop-floor so a badge-minted kiosk token can call it.
+api_router.include_router(andon.router, prefix="/shop-floor", tags=["Shop Floor"])
 # PR 5a: the kiosk's floor-suggestion door into the part change log. Under /shop-floor so the crew
 # station's badge token (path-fenced to /shop-floor) reaches it; the writer is part_change_service.
 api_router.include_router(shop_floor_change_suggestions.router, prefix="/shop-floor", tags=["Shop Floor"])

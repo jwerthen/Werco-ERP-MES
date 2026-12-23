@@ -125,7 +125,7 @@ beforeEach(() => {
 });
 
 describe('CrewStationKiosk — Suggest', () => {
-  it('sits beside HOLD on the job detail screen', async () => {
+  it('sits on the job detail screen with HOLD and Andon', async () => {
     renderKiosk();
     // The work-order card is not on screen while "Loading queue…" is up.
     // Wait for that line to leave and the card to render before clicking.
@@ -140,7 +140,10 @@ describe('CrewStationKiosk — Suggest', () => {
     await userEvent.click(card);
     const detail = await screen.findByRole('region', { name: /job detail/i });
     const hold = within(detail).getByRole('button', { name: /^hold$/i });
-    expect(hold.nextElementSibling).toBe(within(detail).getByRole('button', { name: /^suggest$/i }));
+    const andon = within(detail).getByRole('button', { name: /^andon$/i });
+    const suggest = within(detail).getByRole('button', { name: /^suggest$/i });
+    expect(hold.nextElementSibling).toBe(andon);
+    expect(andon.nextElementSibling).toBe(suggest);
   });
 
   it('text first, then the badge: mints for THAT badge and posts with its token, never the station token', async () => {

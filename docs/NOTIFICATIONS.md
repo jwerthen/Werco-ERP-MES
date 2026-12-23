@@ -1241,6 +1241,8 @@ Administrators can now select an exclusive audience per automated email in **Adm
 Werco's work order completion and material receipt emails default to Ashley Werthen, Jon Werthen, and Jon Werthen Jr.
 See [configuration, delivery behavior, and deployment notes](notification-email-recipients.md).
 
+**Andon always notify (2026-12-22).** Every Andon raise and every Andon SLA escalation also notifies the always-notify list, in addition to `wo.blocker_created` / `wo.blocker_escalated` role recipients. The Werco default is Jon Werthen Jr., looked up as an active user with email `jmw@wercomfg.com`. The list is editable on Admin Settings → Email Recipients. A person already in the tier audience is not pinged twice. Labor AI alerts stay in-app only.
+
 **The two comment events are excluded (2026-11-16).** `comment.mention` and `comment.added` are in
 `notification_email_recipients.EMAIL_RECIPIENT_EXCLUDED_EVENTS`, so they are not in `EMAIL_EVENTS`:
 they never appear on the Email Recipients screen, and `PUT /admin/settings/email-recipients/{event_key}`

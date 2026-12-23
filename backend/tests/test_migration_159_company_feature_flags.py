@@ -1,4 +1,4 @@
-"""Migration 157: company_feature_flags."""
+"""Migration 159: company_feature_flags."""
 
 import importlib.util
 import os
@@ -10,13 +10,13 @@ from alembic.script import ScriptDirectory
 from app.models.company_feature_flag import CompanyFeatureFlag
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "157_company_feature_flags.py")
-REVISION = "157_company_feature_flags"
-DOWN_REVISION = "156_laser_nest_unit_cleared"
+MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "159_company_feature_flags.py")
+REVISION = "159_company_feature_flags"
+DOWN_REVISION = "158_andon_raised_at"
 
 
 def _module():
-    spec = importlib.util.spec_from_file_location("_migtest_157", MIGRATION_FILE)
+    spec = importlib.util.spec_from_file_location("_migtest_159", MIGRATION_FILE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -30,7 +30,9 @@ def _script_directory() -> ScriptDirectory:
 
 def test_single_head_and_revision_chain():
     scripts = _script_directory()
-    assert scripts.get_heads() == ["158_auth_cache_generations"]
+    assert len(scripts.get_heads()) == 1, scripts.get_heads()
+    # 160_auth_cache_generations revises this revision, so 159 is no longer the head.
+    assert scripts.get_revision("160_auth_cache_generations").down_revision == REVISION
     assert scripts.get_revision(REVISION).down_revision == DOWN_REVISION
 
 

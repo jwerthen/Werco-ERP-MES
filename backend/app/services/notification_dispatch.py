@@ -52,6 +52,7 @@ enqueued with ``await enqueue_job(...)``; never ``enqueue_job_best_effort`` (whi
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Sequence
@@ -87,6 +88,8 @@ logger = logging.getLogger(__name__)
 # the enqueue-vs-sweeper race, and multiple emits within one flow. Best-effort: if
 # Redis is down we skip dedup (the notified_at marker still bounds duplicates).
 _DEDUP_WINDOW_SECONDS = 300
+_DEDUP_KEYS_HELD: ContextVar[Optional[List[str]]] = ContextVar("notify_dedup_keys", default=None)
+_DEDUP_LOST: ContextVar[bool] = ContextVar("notify_dedup_lost", default=False)
 
 # Delay applied to the SMS send job so the NotificationLog row the dispatcher creates
 # for it is committed before the job reads it (see _dispatch_sms).
@@ -533,18 +536,186 @@ def _has_unread(db: Session, *, company_id: int, user_id: int, entry: CatalogEnt
     )
 
 
-async def _dedup_reserve(event_key: str, related_type, related_id, user_id: int, channel: str) -> bool:
+async def _dedup_reserve(event_key: str, related_type, related_id, user_id: int, channel: str, scope: str = "") -> bool:
     """Atomically reserve the per-recipient/channel dedup key. Returns True when this
     caller won the slot (proceed), False when a recent duplicate already holds it.
-    Best-effort: any Redis error returns True (do not suppress on infra failure)."""
+    Best-effort: any Redis error returns True (do not suppress on infra failure).
+
+    ``scope="andon"`` keeps an Andon raise off the ordinary-hold reservation for
+    the same blocker, so always-notify can still fire after a hold ping. A second
+    dispatch of that same Andon event still loses the Andon slot. Flagging a hold
+    still reserves the ordinary-hold slot for the original audience, so whichever
+    of the two events dispatches first, that audience is notified once.
+    """
     try:
         redis = await get_redis_pool()
-        key = f"werco:notify:dedup:{event_key}:{related_type}:{related_id}:{user_id}:{channel}"
+        scoped = f"{event_key}:{scope}" if scope else event_key
+        key = f"werco:notify:dedup:{scoped}:{related_type}:{related_id}:{user_id}:{channel}"
         result = await redis.set(key, "1", ex=_DEDUP_WINDOW_SECONDS, nx=True)
-        return bool(result)
+        if result:
+            held = _DEDUP_KEYS_HELD.get()
+            if held is not None:
+                held.append(key)
+            return True
+        _DEDUP_LOST.set(True)
+        return False
     except Exception:  # pragma: no cover - dedup is best-effort
         logger.debug("notification dedup check failed (continuing without dedup)", exc_info=True)
         return True
+
+
+def begin_dedup_tracking() -> tuple:
+    """Start recording Redis slots reserved by this dispatch attempt."""
+    return _DEDUP_KEYS_HELD.set([]), _DEDUP_LOST.set(False)
+
+
+def end_dedup_tracking(tokens: tuple) -> None:
+    keys_token, lost_token = tokens
+    _DEDUP_KEYS_HELD.reset(keys_token)
+    _DEDUP_LOST.reset(lost_token)
+
+
+def dedup_reservation_lost() -> bool:
+    return bool(_DEDUP_LOST.get())
+
+
+async def release_held_dedup_keys() -> None:
+    """Drop Redis slots reserved by a dispatch that did not commit.
+
+    A rolled-back flag must not keep the ordinary-hold slot, or the hold
+    dispatch and the flag retry both lose it and the original audience gets
+    neither alert.
+    """
+    keys = list(_DEDUP_KEYS_HELD.get() or [])
+    if not keys:
+        return
+    try:
+        redis = await get_redis_pool()
+        await redis.delete(*keys)
+    except Exception:  # pragma: no cover - dedup is best-effort
+        logger.debug("notification dedup release failed", exc_info=True)
+    held = _DEDUP_KEYS_HELD.get()
+    if held is not None:
+        held.clear()
+
+
+def _already_notified_blocker_created(db: Session, *, company_id: int, user_id: int, related_type, related_id) -> bool:
+    """True when this user already has a wo.blocker_created row for the blocker."""
+    if related_id is None:
+        return False
+    if (
+        db.query(Notification.id)
+        .filter(
+            Notification.company_id == company_id,
+            Notification.user_id == user_id,
+            Notification.event_key == "wo.blocker_created",
+            Notification.related_type == related_type,
+            Notification.related_id == related_id,
+        )
+        .first()
+        is not None
+    ):
+        return True
+    if (
+        db.query(NotificationLog.id)
+        .filter(
+            NotificationLog.company_id == company_id,
+            NotificationLog.user_id == user_id,
+            NotificationLog.event_type == "wo.blocker_created",
+            NotificationLog.related_type == related_type,
+            NotificationLog.related_id == related_id,
+        )
+        .first()
+        is not None
+    ):
+        return True
+    digest_rows = (
+        db.query(DigestQueue)
+        .filter(
+            DigestQueue.company_id == company_id,
+            DigestQueue.user_id == user_id,
+            DigestQueue.event_type == "wo.blocker_created",
+        )
+        .all()
+    )
+    for row in digest_rows:
+        data = row.event_data or {}
+        if data.get("related_type") == related_type and data.get("related_id") == related_id:
+            return True
+    return False
+
+
+def committed_blocker_created_in_app_exists(db: Session, event) -> bool:
+    """True when a committed in-app wo.blocker_created row exists for this entity.
+
+    Email, SMS, and digest rows from the current uncommitted attempt do not
+    count. ``wo.blocker_created`` requires the in-app channel, so those rows
+    are not a delivered alert.
+    """
+    related_type = getattr(event, "entity_type", None)
+    related_id = getattr(event, "entity_id", None)
+    company_id = getattr(event, "company_id", None)
+    if related_id is None or company_id is None:
+        return False
+    return (
+        db.query(Notification.id)
+        .filter(
+            Notification.company_id == company_id,
+            Notification.event_key == "wo.blocker_created",
+            Notification.related_type == related_type,
+            Notification.related_id == related_id,
+        )
+        .first()
+        is not None
+    )
+
+
+def should_retry_blocker_dispatch(db: Session, event, created: int) -> bool:
+    """Leave a hold or flag event pending when dedup lost and no in-app alert committed.
+
+    An in-flight or rolled-back sibling can hold the Redis slot without a durable
+    row. This attempt's own uncommitted email, SMS, or digest rows must not
+    count as that durable alert. Marking the event notified would silence the
+    original audience if the in-app winner then rolls back.
+    """
+    if getattr(event, "event_type", None) != "work_order_blocker_created":
+        return False
+    if created:
+        return False
+    if not dedup_reservation_lost():
+        return False
+    return not committed_blocker_created_in_app_exists(db, event)
+
+
+def _skip_blocker_created_recipient(
+    db: Session,
+    *,
+    company_id: int,
+    user_id: int,
+    related_type,
+    related_id,
+    always_notify_ids: set,
+    skip_prior_blocker_audience: bool,
+    skip_already_notified_blocker: bool,
+) -> bool:
+    """Skip a second ``wo.blocker_created`` alert for the same blocker.
+
+    Flagging a hold skips the original audience once that hold has already
+    notified them, and still lets always-notify through. The ordinary-hold
+    dispatch skips anyone who already received this blocker's alert, including
+    when the flag event committed first.
+    """
+    if not skip_prior_blocker_audience and not skip_already_notified_blocker:
+        return False
+    if skip_prior_blocker_audience and user_id in always_notify_ids:
+        return False
+    return _already_notified_blocker_created(
+        db,
+        company_id=company_id,
+        user_id=user_id,
+        related_type=related_type,
+        related_id=related_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -568,6 +739,11 @@ async def _fan_out(
     context: Optional[Dict],
     sms_identifier: Optional[str] = None,
     sms_detail: Optional[str] = None,
+    always_notify_ids: Optional[set] = None,
+    dedup_scope: str = "",
+    skip_prior_blocker_audience: bool = False,
+    skip_already_notified_blocker: bool = False,
+    share_ordinary_hold_slot: bool = False,
 ) -> int:
     """Fan out to every recipient/channel. Adds rows + enqueues emails; does NOT commit.
 
@@ -589,13 +765,27 @@ async def _fan_out(
     # Preserve existing in-app/SMS audiences. Explicit email subscribers can be
     # any active company user, including the actor, regardless of role or prefs.
     selected_email_ids = email_recipient_ids(db, company_id, entry.event_key)
+    always_notify_ids = set(always_notify_ids or ())
+    if always_notify_ids and selected_email_ids is not None:
+        selected_email_ids = set(selected_email_ids) | always_notify_ids
     recipients: Dict[int, User] = {}
     for user in candidates:
         if user is None:
             continue
-        if actor_user_id is not None and user.id == actor_user_id:
+        if actor_user_id is not None and user.id == actor_user_id and user.id not in always_notify_ids:
             continue
         if not getattr(user, "is_active", False) or user.company_id != company_id:
+            continue
+        if _skip_blocker_created_recipient(
+            db,
+            company_id=company_id,
+            user_id=user.id,
+            related_type=related_type,
+            related_id=related_id,
+            always_notify_ids=always_notify_ids,
+            skip_prior_blocker_audience=skip_prior_blocker_audience,
+            skip_already_notified_blocker=skip_already_notified_blocker,
+        ):
             continue
         recipients[user.id] = user
 
@@ -606,6 +796,17 @@ async def _fan_out(
             .filter(User.company_id == company_id, User.is_active.is_(True), User.id.in_(selected_email_ids))
             .all()
         ):
+            if _skip_blocker_created_recipient(
+                db,
+                company_id=company_id,
+                user_id=user.id,
+                related_type=related_type,
+                related_id=related_id,
+                always_notify_ids=always_notify_ids,
+                skip_prior_blocker_audience=skip_prior_blocker_audience,
+                skip_already_notified_blocker=skip_already_notified_blocker,
+            ):
+                continue
             recipients[user.id] = user
 
     for user in recipients.values():
@@ -677,8 +878,19 @@ async def _fan_out(
 
         in_app_id: Optional[int] = None
 
+        if share_ordinary_hold_slot and user.id in always_notify_ids:
+            # Claim the ordinary-hold slot so a later or concurrent hold dispatch
+            # cannot ping this always-notify recipient a second time. The Andon
+            # send itself still uses the separate andon slot.
+            for hold_channel in (CHANNEL_IN_APP, CHANNEL_EMAIL, CHANNEL_SMS, CHANNEL_DIGEST):
+                await _dedup_reserve(entry.event_key, related_type, related_id, user.id, hold_channel, "")
+
+        recipient_scope = "" if share_ordinary_hold_slot and user.id not in always_notify_ids else dedup_scope
+
         if CHANNEL_IN_APP in channels and not suppress_push:
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_IN_APP):
+            if await _dedup_reserve(
+                entry.event_key, related_type, related_id, user.id, CHANNEL_IN_APP, recipient_scope
+            ):
                 notification = Notification(
                     company_id=company_id,
                     user_id=user.id,
@@ -706,7 +918,7 @@ async def _fan_out(
             # The dedup reservation stays OUTSIDE the deliverability branch on purpose: it
             # must be taken whether or not anything is enqueued, or a retry of this same
             # fan-out would write a second log row for the same recipient/channel.
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_EMAIL):
+            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_EMAIL, recipient_scope):
                 log = NotificationLog(
                     company_id=company_id,
                     user_id=user.id,
@@ -749,7 +961,7 @@ async def _fan_out(
         # ``allow_sms_egress`` kill switch is enforced fail-closed inside sms_service,
         # so nothing leaves the boundary even if this leg enqueues.
         if CHANNEL_SMS in channels and entry.sms_eligible and not suppress_push and getattr(user, "phone", None):
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_SMS):
+            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_SMS, recipient_scope):
                 await _dispatch_sms(
                     db,
                     entry=entry,
@@ -764,7 +976,9 @@ async def _fan_out(
                 )
 
         if CHANNEL_DIGEST in channels:
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_DIGEST):
+            if await _dedup_reserve(
+                entry.event_key, related_type, related_id, user.id, CHANNEL_DIGEST, recipient_scope
+            ):
                 db.add(
                     DigestQueue(
                         company_id=company_id,
@@ -922,6 +1136,13 @@ async def dispatch_for_event(db: Session, event) -> int:
     related_id = event.entity_id
     candidates = _recipients_for_entry(db, entry, event, event.company_id)
     receipt_context = _receipt_email_context(event)
+    from app.services.andon_always_notify import always_notify_user_ids, event_needs_always_notify
+
+    always_ids = (
+        always_notify_user_ids(db, event.company_id)
+        if event_needs_always_notify(entry.event_key, event.event_payload)
+        else set()
+    )
 
     return await _fan_out(
         db,
@@ -940,6 +1161,15 @@ async def dispatch_for_event(db: Session, event) -> int:
         # label, never from the payload at large (§3.4).
         sms_identifier=_payload_identifier(event.event_payload or {}),
         sms_detail=_payload_sms_detail(event.event_payload or {}),
+        always_notify_ids=always_ids,
+        dedup_scope="andon" if event_needs_always_notify(entry.event_key, event.event_payload) else "",
+        skip_prior_blocker_audience=bool((event.event_payload or {}).get("upgraded_from_hold")),
+        skip_already_notified_blocker=(
+            event.event_type == "work_order_blocker_created"
+            and event.entity_type == "work_order_blocker"
+            and not bool((event.event_payload or {}).get("andon"))
+        ),
+        share_ordinary_hold_slot=bool((event.event_payload or {}).get("upgraded_from_hold")),
     )
 
 

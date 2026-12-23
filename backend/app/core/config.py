@@ -741,7 +741,7 @@ class Settings(BaseSettings):
     # downstream-rate consistency (COST-5) are independent of this flag where noted.
     #
     # Install-wide DEFAULT for the per-company flag of the same name
-    # (``company_feature_flags``, migration 157). A company with no override row
+    # (``company_feature_flags``, migration 159). A company with no override row
     # keeps this value, so existing tenants stay OFF until an Admin enables the
     # flag for that company. Resolution lives in
     # ``services/labor_cost_service.is_labor_cost_rollup_enabled``.
@@ -788,6 +788,13 @@ class Settings(BaseSettings):
     # the durable fix is the deferred ARQ reconcile job. When a run hits this cap the
     # handler logs a WARNING that the shop has outgrown read-path reconcile.
     SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT: int = 250
+
+    # Andon SLA windows (Lean Phase 2a). Minutes; per-severity multipliers live
+    # in services/andon_sla.py. Lead default 1.5 min covers the 60-90 s glossary
+    # benchmark; supervisor 5 min; manager 15 min.
+    ANDON_SLA_LEAD_MINUTES: float = 1.5
+    ANDON_SLA_SUPERVISOR_MINUTES: float = 5.0
+    ANDON_SLA_MANAGER_MINUTES: float = 15.0
 
     # Realtime WebSocket pushes (``app.core.realtime.safe_broadcast``). OFF by default:
     # ships dark, armed by setting it true on the deploy. When false, no write schedules a

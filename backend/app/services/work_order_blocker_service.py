@@ -21,6 +21,7 @@ from app.models.work_order_blocker import (
 )
 from app.schemas.work_order_blocker import WorkOrderBlockerCreate, WorkOrderBlockerUpdate
 from app.services.ai_learning_service import stale_open_recommendations
+from app.services.andon_sla import lead_sla_minutes
 from app.services.audit_service import AuditService
 from app.services.operation_action_gates import operation_blocked_by_predecessors
 from app.services.operational_event_service import OperationalEventService, redact_event_payload
@@ -167,6 +168,7 @@ class WorkOrderBlockerService:
         data: WorkOrderBlockerCreate,
         audit: Optional[AuditService] = None,
         source: Optional[str] = None,
+        andon: bool = False,
     ) -> WorkOrderBlocker:
         # ``source`` is the A0.1 adoption-telemetry client channel
         # (kiosk/desktop/scanner/import/backfill) when the triggering request
@@ -225,6 +227,11 @@ class WorkOrderBlockerService:
             note=redact_event_payload(data.note),
             reported_by=user.id,
             assigned_to=data.assigned_to,
+            escalation_tier=0,
+            # Ordinary holds stay off the Andon SLA. Only an Andon raise stamps
+            # sla_minutes / raised_via (AndonService._stamp_andon).
+            sla_minutes=lead_sla_minutes(severity) if andon else None,
+            raised_via=None,
         )
         self.db.add(blocker)
         self.db.flush()
@@ -252,6 +259,7 @@ class WorkOrderBlockerService:
                 "operation_name": operation.name if operation else None,
                 # A0.1 adoption telemetry: client channel (None = not reported).
                 "source": source,
+                "andon": bool(andon),
             },
         )
         # NOTE: the wo.blocker_created in-app/email notification is now owned by the

@@ -1,4 +1,4 @@
-"""Per-company feature-flag overrides (migration 157).
+"""Per-company feature-flag overrides (migration 159).
 
 A missing row means "use the install-wide default" (the matching setting in
 ``app.core.config``). A present row is the tenant's explicit override. Defaults

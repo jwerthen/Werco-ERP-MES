@@ -1,4 +1,4 @@
-"""Migration 158: auth_cache_generations."""
+"""Migration 160: auth_cache_generations."""
 
 import importlib.util
 import os
@@ -10,13 +10,13 @@ from alembic.script import ScriptDirectory
 from app.models.auth_cache_generation import AuthCacheGeneration
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "158_auth_cache_generations.py")
-REVISION = "158_auth_cache_generations"
-DOWN_REVISION = "157_company_feature_flags"
+MIGRATION_FILE = os.path.join(BACKEND_DIR, "alembic", "versions", "160_auth_cache_generations.py")
+REVISION = "160_auth_cache_generations"
+DOWN_REVISION = "159_company_feature_flags"
 
 
 def _module():
-    spec = importlib.util.spec_from_file_location("_migtest_158", MIGRATION_FILE)
+    spec = importlib.util.spec_from_file_location("_migtest_160", MIGRATION_FILE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

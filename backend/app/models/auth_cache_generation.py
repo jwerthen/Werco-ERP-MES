@@ -1,4 +1,4 @@
-"""Authoritative auth-cache generations (migration 158).
+"""Authoritative auth-cache generations (migration 160).
 
 Redis holds the short-TTL HMAC snapshot, but the generation a hit must match
 lives here. Rewriting ``auth:user:gen:{id}`` / ``auth:epoch`` cannot roll this

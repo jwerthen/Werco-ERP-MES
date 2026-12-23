@@ -265,6 +265,7 @@ type CrewView =
   | { name: 'correctQty'; operationId: number }
   | { name: 'correctSign'; operationId: number; quantity: number; reason: string }
   | { name: 'hold'; operationId: number }
+  | { name: 'andon'; operationId: number }
   // SUGGEST (Unit Change Log PR 5a): text first, then a badge scan inside the overlay —
   // HOLD's reason-first → badge → mint → call order, so the badge holder is the author.
   // NOT HOLD's effect: production keeps running (no status flip, no clock-out).
@@ -403,6 +404,9 @@ export default function CrewStationKiosk() {
   const [busy, setBusy] = useState(false);
   const reportRequest = useProductionReportRequest('kiosk_production_unconfirmed_crew');
   const [holdReason, setHoldReason] = useState<string | null>(null);
+  const [andonButton, setAndonButton] = useState<
+    'material' | 'tooling_machine' | 'quality_drawing' | 'supervisor' | null
+  >(null);
   const [joinEntryType, setJoinEntryType] = useState<'run' | 'setup'>('run');
   const [badgeError, setBadgeError] = useState<string | null>(null);
   // PR 5c: the suggestion photo already uploaded (per badge) for this open overlay, reused on a retry.
@@ -560,6 +564,7 @@ export default function CrewStationKiosk() {
     setView({ name: 'board' });
     setBadgeError(null);
     setHoldReason(null);
+    setAndonButton(null);
     setJoinEntryType('run');
     setBoardBadgeBuffer('');
     setJoinConflict(null);
@@ -1453,6 +1458,34 @@ export default function CrewStationKiosk() {
     [mintBadge, view, findItem, holdReason, mutationsBlocked, showToast, bumpAndRefresh, resetToBoard]
   );
 
+  const handleAndonBadge = useCallback(
+    async (badgeId: string) => {
+      const item = view.name === 'andon' ? findItem(view.operationId) : null;
+      if (!item || !andonButton || mutationsBlocked) return;
+      setBusy(true);
+      setBadgeError(null);
+      try {
+        const minted = await mintBadge(badgeId);
+        await kioskClient.raiseAndonCall(minted.access_token, {
+          operation_id: item.operation_id,
+          button: andonButton,
+          raised_via: 'crew',
+          source: KIOSK_SOURCE,
+        });
+        showToast('info', 'Andon call raised');
+        setAndonButton(null);
+        resetToBoard();
+        await bumpAndRefresh();
+      } catch (err) {
+        if (isBadgeSignOnCancelled(err)) return;
+        setBadgeError(kioskErrorMessage(err, 'Could not raise Andon. Try again.'));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [mintBadge, view, findItem, andonButton, mutationsBlocked, showToast, bumpAndRefresh, resetToBoard]
+  );
+
   /**
    * SUGGEST — a floor suggestion on this job, signed by the badge scanned at submit
    * (Unit Change Log PR 5a). One badge per suggestion, minted at submit: never the
@@ -2228,6 +2261,20 @@ export default function CrewStationKiosk() {
               </button>
               <button
                 type="button"
+                data-testid="crew-andon-verb"
+                disabled={mutationsBlocked}
+                aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                onClick={() => {
+                  setAndonButton(null);
+                  setBadgeError(null);
+                  setView({ name: 'andon', operationId: viewItem.operation_id });
+                }}
+                className="min-h-12 rounded border border-red-500 bg-red-600/25 px-4 text-xl font-bold uppercase tracking-wide text-red-200 transition-colors hover:bg-red-600/40 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Andon
+              </button>
+              <button
+                type="button"
                 data-testid="crew-suggest-verb"
                 disabled={mutationsBlocked}
                 aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
@@ -2475,6 +2522,63 @@ export default function CrewStationKiosk() {
               onBadge={(id) => void handleCorrectBadge(id)}
               onCancel={() => setView({ name: 'correctQty', operationId: viewItem.operation_id })}
             />
+          </section>
+        )}
+
+        {view.name === 'andon' && viewItem && (
+          <section aria-label="Andon call" className="mx-auto w-full max-w-2xl">
+            <h2 className="text-3xl font-bold text-red-300">Andon — call for help</h2>
+            <p className="mt-1 font-mono text-lg text-fd-mute">{crewJobLabel(viewItem)}</p>
+            <p className="mt-4 mb-2 text-lg font-semibold text-red-300">What do you need? — tap one</p>
+            <div className="grid grid-cols-2 gap-3" role="group" aria-label="Andon category">
+              {(
+                [
+                  ['material', 'Material'],
+                  ['tooling_machine', 'Tooling / Machine'],
+                  ['quality_drawing', 'Quality / Drawing'],
+                  ['supervisor', 'Supervisor'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={mutationsBlocked}
+                  aria-pressed={andonButton === value}
+                  onClick={() => setAndonButton(value)}
+                  className={`min-h-20 rounded border px-3 text-xl font-bold uppercase tracking-wide ${
+                    andonButton === value
+                      ? 'border-red-400 bg-red-600/40 text-white'
+                      : 'border-red-500/70 bg-red-600/20 text-red-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {andonButton ? (
+              <BadgeScanPanel
+                busy={busy}
+                blocked={mutationsBlocked}
+                offlineHintId={!online ? OFFLINE_HINT_ID : undefined}
+                error={badgeError}
+                idPrefix="crew-andon"
+                prompt="Enter Employee ID to raise Andon"
+                onBadge={(id) => void handleAndonBadge(id)}
+                onCancel={() => {
+                  setAndonButton(null);
+                  setView({ name: 'job', operationId: viewItem.operation_id });
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setView({ name: 'job', operationId: viewItem.operation_id })}
+                disabled={busy}
+                className="mt-6 min-h-16 w-full rounded border border-fd-line bg-fd-sunken text-xl font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:opacity-40"
+              >
+                Cancel
+              </button>
+            )}
           </section>
         )}
 
