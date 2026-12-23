@@ -49,6 +49,8 @@ def test_model_carries_andon_columns():
     assert table.last_escalated_at.nullable is True
     assert table.responded_at.nullable is True
     assert table.responded_by.nullable is True
+    responded_fk = next(iter(WorkOrderBlocker.__table__.c.responded_by.foreign_keys))
+    assert responded_fk.name == "work_order_blockers_responded_by_fkey"
     assert table.raised_via.nullable is True
     assert table.sla_minutes.nullable is True
 
@@ -56,6 +58,7 @@ def test_model_carries_andon_columns():
 def test_upgrade_adds_andon_columns_idempotently(tmp_path):
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'andon.db'}")
     with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
         connection.execute(
             sa.text("CREATE TABLE work_order_blockers (id INTEGER PRIMARY KEY, company_id INTEGER, status VARCHAR(20))")
         )
@@ -78,4 +81,10 @@ def test_upgrade_adds_andon_columns_idempotently(tmp_path):
             assert name in columns
         value = connection.execute(sa.text("SELECT escalation_tier FROM work_order_blockers WHERE id = 1")).scalar()
         assert value in (0, "0")
+        fks = sa.inspect(connection).get_foreign_keys("work_order_blockers")
+        assert any(
+            fk.get("constrained_columns") == ["responded_by"]
+            and fk.get("name") == "work_order_blockers_responded_by_fkey"
+            for fk in fks
+        )
         migration.upgrade()

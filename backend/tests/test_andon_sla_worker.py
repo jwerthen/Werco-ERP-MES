@@ -52,6 +52,7 @@ def test_worker_registers_andon_cron():
     source = inspect.getsource(andon_jobs)
     assert "labor_ai" not in source
     assert "send_email" not in source
+    assert "safe_broadcast" not in source
 
 
 def test_escalate_is_tenant_scoped(db_session, test_company):

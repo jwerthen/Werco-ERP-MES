@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import logging
 
-from app.core.realtime import safe_broadcast
-from app.core.websocket import broadcast_dashboard_update, broadcast_shop_floor_update
 from app.db.session import SessionLocal, reset_session_after_failure
 from app.jobs.notification_jobs import _active_company_ids
 from app.services.andon_service import AndonService
@@ -29,18 +27,7 @@ async def escalate_andon_sla_task() -> dict:
                 count = service.escalate_company(company_id=company_id)
                 db.commit()
                 totals["escalated"] += count
-                if count:
-                    safe_broadcast(
-                        broadcast_dashboard_update,
-                        {"event": "andon_escalated", "count": count},
-                        company_id=company_id,
-                    )
-                    safe_broadcast(
-                        broadcast_shop_floor_update,
-                        None,
-                        {"event": "andon_escalated", "count": count},
-                        company_id=company_id,
-                    )
+                # The live board polls every 15 seconds for the new tier.
             except Exception:
                 logger.exception("Andon SLA escalation failed for company %s", company_id)
                 totals["errors"] += 1

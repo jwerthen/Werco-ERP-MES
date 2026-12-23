@@ -3396,7 +3396,8 @@ company-scoped.
 > `escalate_andon_sla_job` bumps OPEN (unacknowledged) Andon calls — rows with
 > `raised_via` and `sla_minutes` stamped — across lead / supervisor / manager SLA
 > windows (`ANDON_SLA_*_MINUTES`) and emits `work_order_blocker_escalated`
-> (`wo.blocker_escalated`). The clock starts at `andon_raised_at` (migration
+> (`wo.blocker_escalated`). The live board polls; the worker does not push a
+> websocket. The clock starts at `andon_raised_at` (migration
 > `158_andon_raised_at`): a first-time raise stamps it with the call, and flagging
 > an ordinary hold stamps it at the flag so a hold already past the manager window
 > does not jump to the top tier. Pre-158 Andon rows fall back to `reported_at`.

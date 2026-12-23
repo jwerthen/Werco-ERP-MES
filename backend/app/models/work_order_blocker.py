@@ -128,7 +128,11 @@ class WorkOrderBlocker(Base, TenantMixin):
     escalation_tier = Column(Integer, nullable=False, default=0, server_default="0")
     last_escalated_at = Column(DateTime(timezone=True), nullable=True)
     responded_at = Column(DateTime(timezone=True), nullable=True)
-    responded_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    responded_by = Column(
+        Integer,
+        ForeignKey("users.id", name="work_order_blockers_responded_by_fkey"),
+        nullable=True,
+    )
     raised_via = Column(String(20), nullable=True)
     sla_minutes = Column(Integer, nullable=True)
     # SLA / board elapsed start. Flagging an ordinary hold sets this to the
