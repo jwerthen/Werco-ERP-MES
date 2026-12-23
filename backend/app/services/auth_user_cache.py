@@ -540,6 +540,21 @@ def _live_redis_generation(gen_key: str) -> Optional[int]:
     return _parse_counter(raw)
 
 
+def _fill_redis_generation(gen_key: str) -> Optional[int]:
+    """Generation to stamp on a fill. Missing is 0; unhealthy or non-integer skips the fill.
+
+    A fill must not call ``redis_set``: that helper records a failed invalidation
+    when Redis is unavailable, and a first fill is not an invalidation.
+    ``redis_setex_if_gen`` initializes a missing key without that flag.
+    """
+    healthy, raw = redis_read(gen_key)
+    if not healthy:
+        return None
+    if raw is None or raw == "":
+        return 0
+    return _parse_counter(raw)
+
+
 def get_cached_user_snapshot(user_id: int, db: Optional[Session] = None) -> Optional[Dict[str, Any]]:
     if redis_configured():
         if _auth_cache_reads_blocked():
@@ -627,16 +642,12 @@ def store_user_snapshot(user: User, expected_gen: Optional[int] = None) -> None:
         if _generation_is_untrusted(user_untrusted_key(user.id)):
             return
         generation = current_user_generation(user.id, db=session)
-        redis_generation = _live_redis_generation(user_gen_key(user.id))
+        redis_generation = _fill_redis_generation(user_gen_key(user.id))
         epoch = current_auth_epoch()
-        if generation is None or epoch is None:
+        if generation is None or redis_generation is None or epoch is None:
             return
         if expected_gen is not None and generation != expected_gen:
             return
-        if redis_generation is None:
-            redis_generation = 0
-            if not redis_set(user_gen_key(user.id), "0", wait=False):
-                return
         payload = _stamp_freshness(
             payload, generation=int(generation), epoch=int(epoch), redis_generation=int(redis_generation)
         )
@@ -670,16 +681,12 @@ def store_company_snapshot(company: Company, expected_gen: Optional[int] = None)
         if _generation_is_untrusted(company_untrusted_key(company.id)):
             return
         generation = current_company_generation(company.id, db=session)
-        redis_generation = _live_redis_generation(company_gen_key(company.id))
+        redis_generation = _fill_redis_generation(company_gen_key(company.id))
         epoch = current_auth_epoch()
-        if generation is None or epoch is None:
+        if generation is None or redis_generation is None or epoch is None:
             return
         if expected_gen is not None and generation != expected_gen:
             return
-        if redis_generation is None:
-            redis_generation = 0
-            if not redis_set(company_gen_key(company.id), "0", wait=False):
-                return
         payload = _stamp_freshness(
             payload, generation=int(generation), epoch=int(epoch), redis_generation=int(redis_generation)
         )

@@ -11,7 +11,11 @@ from sqlalchemy import event, text
 from app.core import redis_support
 from app.core.config import settings
 from app.core.floor_pin import AUTH_METHOD_PIN, floor_pin_stamp
-from app.core.redis_support import mark_auth_invalidation_failed, reset_sync_redis_for_tests
+from app.core.redis_support import (
+    auth_invalidation_incomplete,
+    mark_auth_invalidation_failed,
+    reset_sync_redis_for_tests,
+)
 from app.core.security import create_access_token
 from app.models.company import Company
 from app.models.document import DocumentAccessLevel
@@ -545,6 +549,49 @@ def test_replayed_signed_envelope_is_rejected_after_invalidation(db_session, tes
     assert get_cached_user_snapshot(user_id, db_session) is None
     reloaded = load_user_for_auth(db_session, user_id)
     assert reloaded.role == UserRole.VIEWER
+
+
+def test_fill_redis_blip_does_not_mark_invalidation_failed(db_session, test_user, monkeypatch):
+    fake = _use_fake_redis(monkeypatch)
+    user_id = test_user.id
+    load_user_for_auth(db_session, user_id)
+    fake.store.pop(user_cache_key(user_id), None)
+    fake.store.pop(user_gen_key(user_id), None)
+
+    real_set = fake.set
+    real_setex = fake.setex
+    real_eval = fake.eval
+
+    def _fail_write(*_args, **_kwargs):
+        raise RuntimeError("redis fill failed")
+
+    fake.set = _fail_write
+    fake.setex = _fail_write
+    fake.eval = _fail_write
+    db_session.expunge_all()
+    filled = load_user_for_auth(db_session, user_id)
+    assert filled is not None
+    assert filled.id == user_id
+    assert not auth_invalidation_incomplete()
+    assert get_cached_user_snapshot(user_id, db_session) is None
+
+    fake.set = real_set
+    fake.setex = real_setex
+    fake.eval = real_eval
+    db_session.expunge_all()
+    load_user_for_auth(db_session, user_id)
+    assert get_cached_user_snapshot(user_id, db_session) is not None
+    assert not auth_invalidation_incomplete()
+
+    db_session.expunge_all()
+    statements, stop = _count_table_selects(db_session, "users")
+    try:
+        hit = load_user_for_auth(db_session, user_id)
+        user_selects = _selects_against(statements, "users")
+    finally:
+        stop()
+    assert hit.id == user_id
+    assert user_selects == []
 
 
 def test_non_integer_generation_is_not_a_valid_first_fill(db_session, test_user, monkeypatch):
