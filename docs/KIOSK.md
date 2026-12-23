@@ -13,7 +13,10 @@ labor approval, resume-from-hold, or any override) exist on this screen.
 Material, Tooling / Machine, Quality / Drawing, or Supervisor. That calls
 `POST /shop-floor/andon/raise` (kiosk tokens stay inside the `/shop-floor` fence), holds the
 operation, and files or flags an open `WorkOrderBlocker`. The crew station uses the same
-four buttons, then a badge scan so the badge holder is the audit actor. Acknowledge, On My
+four buttons, then a badge scan so the badge holder is the audit actor. A crew-station
+badge token can call `GET /shop-floor/andon`, but the server omits each row's `title`
+(office-authored free text) and sets `free_text_withheld: true`, the same withholding as
+hold and resume payloads. Acknowledge, On My
 Way, and Resolve stay on the office Live Andon board (`/andon`) and Floor Exceptions.
 Each raise and each SLA escalation also pings the Admin Settings Andon always-notify
 list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`). Flagging an existing

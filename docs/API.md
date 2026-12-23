@@ -3380,6 +3380,11 @@ company-scoped.
 > `quality_drawing` | `supervisor`, optional `raised_via` / `source`) holds the operation and
 > files or flags an OPEN blocker; `GET /shop-floor/andon` and `GET /work-order-blockers/andon`
 > list unresolved calls with `escalation_tier`, `elapsed_seconds`, `responded_at`.
+> `title` is caller-supplied free text. A badge-minted crew-station token
+> (`scope="kiosk"`) still reads `GET /shop-floor/andon` and the raise response,
+> but the `title` key is omitted and `free_text_withheld` is `true`, the same
+> gate as shop-floor hold and resume payloads. The office board
+> `GET /work-order-blockers/andon` and an identified session keep the title.
 > `POST /work-order-blockers/{id}/respond` is **On My Way** (Admin / Manager / Supervisor):
 > stamps `responded_at` / `responded_by` and acknowledges an OPEN call. Acknowledge stays
 > `PUT /work-order-blockers/{id}` with `status: acknowledged`. Resolve stays

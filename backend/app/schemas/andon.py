@@ -25,7 +25,8 @@ class AndonCallResponse(UTCModel):
     category: str
     severity: str
     status: str
-    title: str
+    title: Optional[str] = None
+    free_text_withheld: bool = False
     escalation_tier: int = 0
     sla_minutes: Optional[int] = None
     raised_via: Optional[str] = None

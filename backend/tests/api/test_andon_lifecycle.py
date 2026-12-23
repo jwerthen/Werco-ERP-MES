@@ -109,6 +109,52 @@ def test_board_lists_active_calls(client, db_session, test_company, operator_hea
     shop_board = client.get("/api/v1/shop-floor/andon", headers=operator_headers)
     assert shop_board.status_code == 200
     assert raised.json()["id"] in [row["id"] for row in shop_board.json()]
+    assert raised.json()["title"]
+    assert shop_board.json()[0]["title"]
+
+
+def test_kiosk_token_andon_board_omits_office_titles(client, db_session, test_company, operator_user, manager_headers):
+    """A crew-station badge token must not read office-authored blocker titles.
+
+    Hold and resume payloads already omit those titles for ``scope="kiosk"``.
+    The live Andon list is company-wide and includes ordinary holds, so the
+    same gate applies here. The office board keeps the title.
+    """
+    _wo, op = _shop(db_session, test_company.id)
+    office_title = "NCR-1042 cracked welds - ACME rejected lot"
+    blocker = WorkOrderBlocker(
+        company_id=test_company.id,
+        work_order_id=op.work_order_id,
+        operation_id=op.id,
+        category="quality_hold",
+        severity="high",
+        status=WorkOrderBlockerStatus.OPEN.value,
+        title=office_title,
+        reported_by=operator_user.id,
+        reported_at=datetime.utcnow(),
+    )
+    db_session.add(blocker)
+    db_session.commit()
+
+    kiosk_token = create_access_token(subject=operator_user.id, company_id=operator_user.company_id, scope="kiosk")
+    kiosk_headers = {"Authorization": f"Bearer {kiosk_token}", "X-Requested-With": "XMLHttpRequest"}
+
+    shop_board = client.get("/api/v1/shop-floor/andon", headers=kiosk_headers)
+    assert shop_board.status_code == 200, shop_board.text
+    rows = shop_board.json()
+    match = next(row for row in rows if row["id"] == blocker.id)
+    assert "title" not in match
+    assert match["free_text_withheld"] is True
+    assert office_title not in shop_board.text
+
+    office_board = client.get("/api/v1/work-order-blockers/andon", headers=manager_headers)
+    assert office_board.status_code == 200, office_board.text
+    office_row = next(row for row in office_board.json() if row["id"] == blocker.id)
+    assert office_row["title"] == office_title
+    assert office_row["free_text_withheld"] is False
+
+    fenced = client.get("/api/v1/work-order-blockers/andon", headers=kiosk_headers)
+    assert fenced.status_code == 403
 
 
 def test_respond_stamps_on_my_way(client, db_session, test_company, operator_headers, manager_headers, test_user):

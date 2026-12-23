@@ -4,9 +4,11 @@ Acknowledge / On My Way / Resolve stay on /work-order-blockers (Admin / Manager 
 Supervisor). A badge-minted kiosk token cannot reach that router.
 """
 
-from typing import List
+from typing import List, Union
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_audit_service, get_current_company_id, get_current_user
@@ -20,6 +22,26 @@ from app.services.andon_service import AndonService
 from app.services.audit_service import AuditService
 
 router = APIRouter()
+
+
+def _include_andon_title(user: User) -> bool:
+    """Crew-station badge tokens do not receive blocker titles.
+
+    ``title`` is caller-supplied free text and can carry a customer name or a
+    quality finding. Shop-floor hold and resume payloads already omit it for
+    ``_token_scope == "kiosk"``. The single-operator kiosk runs on the
+    operator's own session and keeps the title, as does the desktop.
+    """
+    return getattr(user, "_token_scope", None) != "kiosk"
+
+
+def _andon_call_payload(service: AndonService, blocker: WorkOrderBlocker, *, include_title: bool) -> dict:
+    row = service.board_row(blocker)
+    row["free_text_withheld"] = not include_title
+    payload = jsonable_encoder(AndonCallResponse(**row))
+    if not include_title:
+        payload.pop("title", None)
+    return payload
 
 
 def _broadcast(blocker: WorkOrderBlocker, event: str, *, company_id: int) -> None:
@@ -50,9 +72,19 @@ def list_andon_calls(
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
 ):
-    """Live Andon board: unresolved blockers with escalation tier and elapsed time."""
+    """Live Andon board: unresolved blockers with escalation tier and elapsed time.
+
+    A badge-minted crew-station token still gets the rows, without ``title``.
+    """
     service = AndonService(db)
-    return [AndonCallResponse(**service.board_row(blocker)) for blocker in service.list_active(company_id=company_id)]
+    include_title = _include_andon_title(current_user)
+    rows = [
+        _andon_call_payload(service, blocker, include_title=include_title)
+        for blocker in service.list_active(company_id=company_id)
+    ]
+    if include_title:
+        return [AndonCallResponse(**row) for row in rows]
+    return JSONResponse(content=rows)
 
 
 @router.post("/andon/raise", response_model=AndonCallResponse)
@@ -62,7 +94,7 @@ def raise_andon_call(
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
-):
+) -> Union[AndonCallResponse, JSONResponse]:
     """One-tap Andon: hold the operation and file or flag an active call."""
     service = AndonService(db)
     try:
@@ -78,7 +110,11 @@ def raise_andon_call(
         db.commit()
         db.refresh(blocker)
         _broadcast(blocker, "andon_raised", company_id=company_id)
-        return AndonCallResponse(**service.board_row(blocker))
+        include_title = _include_andon_title(current_user)
+        payload = _andon_call_payload(service, blocker, include_title=include_title)
+        if include_title:
+            return AndonCallResponse(**payload)
+        return JSONResponse(content=payload)
     except ValueError as exc:
         db.rollback()
         detail = str(exc)

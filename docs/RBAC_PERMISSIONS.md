@@ -463,7 +463,7 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | Complete (office verb) | ✓ | ✓ | ✓ | | ✓ | | |
 | Complete (shop-floor verb) | ✓ | ✓ | ✓ | ✓ | ✓ | | |
 | Hold / resume operation (shop-floor verb) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Raise a one-tap Andon call (`POST /shop-floor/andon/raise`) and read the live board (`GET /shop-floor/andon`, `GET /work-order-blockers/andon`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Raise a one-tap Andon call (`POST /shop-floor/andon/raise`) and read the live board (`GET /shop-floor/andon`, `GET /work-order-blockers/andon`). A crew-station badge token may call the shop-floor routes; those responses omit `title` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Andon On My Way (`POST /work-order-blockers/{id}/respond`) | ✓ | ✓ | ✓ | | | | |
 | Edit the Andon always-notify list (`PUT /admin/settings/andon-always-notify`) | ✓ | | | | | | |
 | Resolve / dismiss the blocker behind a hold | ✓ | ✓ | ✓ | | | | |

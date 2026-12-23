@@ -164,7 +164,12 @@ def list_andon_board(
 ):
     """Office live Andon board. Same rows as GET /shop-floor/andon."""
     service = AndonService(db)
-    return [AndonCallResponse(**service.board_row(blocker)) for blocker in service.list_active(company_id=company_id)]
+    rows = []
+    for blocker in service.list_active(company_id=company_id):
+        row = service.board_row(blocker)
+        row["free_text_withheld"] = False
+        rows.append(AndonCallResponse(**row))
+    return rows
 
 
 @router.post("/{blocker_id}/respond", response_model=WorkOrderBlockerResponse)
