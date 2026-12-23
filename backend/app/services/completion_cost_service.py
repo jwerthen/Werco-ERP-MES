@@ -119,7 +119,7 @@ def _operation_duration_by_type(
     # G5-A opt-in: when the company's REQUIRE_APPROVED_LABOR_FOR_COST flag is ON,
     # only supervisor-approved entries feed the monotonic-up hour rollup (and thus
     # actual_cost). Default OFF -> no predicate -> identical to before.
-    if is_approved_labor_required(company_id):
+    if is_approved_labor_required(company_id, db=db):
         rows_query = rows_query.filter(TimeEntry.approved.isnot(None))
     rows = rows_query.all()
     for row in rows:
@@ -348,7 +348,7 @@ def apply_completion_cost_rollup(
     otherwise-valid completion (the hour/cost figures are additive, not a correctness
     gate on the status change). Returns the cost breakdown when it ran, else ``None``.
     """
-    if not is_labor_cost_rollup_enabled(company_id):
+    if not is_labor_cost_rollup_enabled(company_id, db=db):
         return None
     if work_order is None or work_order.id is None:
         return None

@@ -4,8 +4,14 @@ Resolution: a ``company_feature_flags`` row wins; otherwise the matching
 install-wide setting. Missing company_id falls back to the setting so callers
 that have not yet threaded a tenant keep the old global behavior.
 
-Cache misses that cannot be read from the database fall back to the setting
-(the safe default: both labor-cost flags stay OFF unless explicitly enabled).
+When Redis is healthy it is the only cache: a missing key is a miss, even if
+this process still holds a local map. Process memory is used only when Redis
+is unavailable. A cache miss reads through the caller's session; it does not
+open a second ``SessionLocal``, and a database error is not swallowed into
+the install default.
+
+Invalidation runs after commit so a concurrent reader cannot refill Redis
+with the still-uncommitted (old) map.
 """
 
 from __future__ import annotations
@@ -14,12 +20,13 @@ import json
 import logging
 import threading
 import time
-from typing import Dict, Optional
+from typing import Dict, Optional, Set
 
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.redis_support import redis_delete, redis_get, redis_setex
+from app.core.redis_support import redis_delete, redis_is_healthy, redis_read, redis_setex
 from app.models.company_feature_flag import CompanyFeatureFlag
 
 logger = logging.getLogger(__name__)
@@ -30,8 +37,10 @@ FLAG_REQUIRE_APPROVED_LABOR = "require_approved_labor_for_cost"
 KNOWN_FLAGS = (FLAG_LABOR_COST_ROLLUP, FLAG_REQUIRE_APPROVED_LABOR)
 
 _CACHE_PREFIX = "feature_flags:"
+_SESSION_COMPANIES = "werco_feature_flag_company_ids"
 _memory: Dict[int, tuple[float, Dict[str, bool]]] = {}
 _memory_lock = threading.Lock()
+_listeners_registered = False
 
 
 def _ttl() -> int:
@@ -58,12 +67,17 @@ def invalidate_company_feature_flags(company_id: int) -> None:
 
 def clear_feature_flag_cache_for_tests() -> None:
     with _memory_lock:
+        company_ids = list(_memory)
         _memory.clear()
+    if company_ids:
+        redis_delete(*[cache_key(company_id) for company_id in company_ids])
 
 
 def _read_cache(company_id: int) -> Optional[Dict[str, bool]]:
-    raw = redis_get(cache_key(company_id))
-    if raw:
+    healthy, raw = redis_read(cache_key(company_id))
+    if healthy:
+        if not raw:
+            return None
         try:
             payload = json.loads(raw)
             if isinstance(payload, dict) and payload.get("company_id") == company_id:
@@ -72,6 +86,7 @@ def _read_cache(company_id: int) -> Optional[Dict[str, bool]]:
                     return {str(k): bool(v) for k, v in flags.items()}
         except (TypeError, ValueError):
             return None
+        return None
     now = time.monotonic()
     with _memory_lock:
         entry = _memory.get(company_id)
@@ -84,7 +99,9 @@ def _read_cache(company_id: int) -> Optional[Dict[str, bool]]:
 
 def _write_cache(company_id: int, flags: Dict[str, bool]) -> None:
     payload = json.dumps({"company_id": company_id, "flags": flags})
-    redis_setex(cache_key(company_id), _ttl(), payload)
+    if redis_is_healthy():
+        redis_setex(cache_key(company_id), _ttl(), payload)
+        return
     with _memory_lock:
         _memory[company_id] = (time.monotonic() + _ttl(), dict(flags))
 
@@ -94,25 +111,13 @@ def resolved_flags(company_id: int, db: Optional[Session] = None) -> Dict[str, b
     if cached is not None:
         return {key: bool(cached.get(key, default_for(key))) for key in KNOWN_FLAGS}
 
-    close = False
-    session = db
-    if session is None:
-        from app.db.database import SessionLocal
-
-        session = SessionLocal()
-        close = True
-    try:
-        rows = session.query(CompanyFeatureFlag).filter(CompanyFeatureFlag.company_id == company_id).all()
-        overrides = {row.flag_key: bool(row.enabled) for row in rows if row.flag_key in KNOWN_FLAGS}
-        flags = {key: overrides.get(key, default_for(key)) for key in KNOWN_FLAGS}
-        _write_cache(company_id, flags)
-        return flags
-    except Exception as exc:
-        logger.warning("Feature-flag read failed for company %s (%s); using install defaults", company_id, exc)
-        return {key: default_for(key) for key in KNOWN_FLAGS}
-    finally:
-        if close:
-            session.close()
+    if db is None:
+        raise RuntimeError("Feature-flag cache miss requires the request session")
+    rows = db.query(CompanyFeatureFlag).filter(CompanyFeatureFlag.company_id == company_id).all()
+    overrides = {row.flag_key: bool(row.enabled) for row in rows if row.flag_key in KNOWN_FLAGS}
+    flags = {key: overrides.get(key, default_for(key)) for key in KNOWN_FLAGS}
+    _write_cache(company_id, flags)
+    return flags
 
 
 def is_enabled(company_id: Optional[int], flag_key: str, db: Optional[Session] = None) -> bool:
@@ -121,6 +126,13 @@ def is_enabled(company_id: Optional[int], flag_key: str, db: Optional[Session] =
     if company_id is None:
         return default_for(flag_key)
     return bool(resolved_flags(int(company_id), db=db)[flag_key])
+
+
+def _track_company(session: Session, company_id: Optional[int]) -> None:
+    if company_id is None:
+        return
+    tracked: Set[int] = session.info.setdefault(_SESSION_COMPANIES, set())
+    tracked.add(int(company_id))
 
 
 def set_flag(
@@ -145,5 +157,31 @@ def set_flag(
         row.enabled = bool(enabled)
         row.updated_by = updated_by
     db.flush()
-    invalidate_company_feature_flags(company_id)
+    _track_company(db, company_id)
     return row
+
+
+def _register_listeners() -> None:
+    global _listeners_registered
+    if _listeners_registered:
+        return
+    _listeners_registered = True
+
+    @event.listens_for(Session, "after_flush")
+    def _track_feature_flag_writes(session: Session, _flush_context) -> None:
+        for obj in list(session.new) + list(session.dirty) + list(session.deleted):
+            if isinstance(obj, CompanyFeatureFlag):
+                _track_company(session, obj.company_id)
+
+    @event.listens_for(Session, "after_commit")
+    def _invalidate_feature_flags_after_commit(session: Session) -> None:
+        for company_id in session.info.pop(_SESSION_COMPANIES, set()):
+            invalidate_company_feature_flags(company_id)
+
+    @event.listens_for(Session, "after_rollback")
+    def _drop_feature_flag_tracking(session: Session) -> None:
+        for company_id in session.info.pop(_SESSION_COMPANIES, set()):
+            invalidate_company_feature_flags(company_id)
+
+
+_register_listeners()

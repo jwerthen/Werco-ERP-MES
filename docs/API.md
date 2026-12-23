@@ -11,15 +11,15 @@ This is a high-level overview of the Werco ERP API. For interactive documentatio
 
 Most endpoints require authentication using JWT tokens.
 
-The access JWT is verified on every request. The matching `users` / `companies` primary-key
-lookups may be served from a short-TTL cache (`AUTH_USER_CACHE_TTL_SECONDS`, default 15)
-backed by Redis when `REDIS_URL` is set, otherwise by process memory. A cache hit is used
-only when the snapshot's user id matches the token; an unreadable or mismatched snapshot
-is discarded and the database is read (fail closed to the live row). Tenant, active-user,
-PIN-session and company-active checks in `resolve_access_identity` still run on the
-reconstructed user. Any ORM write to a user or company invalidates that snapshot after
-commit (and on rollback of a flushed write). The TTL is a backstop if a write bypasses
-the ORM.
+The access JWT is verified on every request. `resolve_access_identity` then loads the
+live `users` and `companies` rows from the database. Redis, when `REDIS_URL` is set,
+may hold only a non-secret lookup key (`{"id": <pk>}`) under `auth:user:{id}` /
+`auth:company:{id}` for `AUTH_USER_CACHE_TTL_SECONDS` (default 15). That key is never
+used to rebuild role, active state, tenant, export or engineering grants, password
+hashes, PIN hashes, or badge `employee_id`. A tampered or stale Redis blob cannot
+change authorization. Tenant, active-user, PIN-session and company-active checks
+still run on the live row. Any ORM write to a user or company deletes the lookup
+key after commit (and on rollback of a flushed write).
 
 ### Login
 
@@ -18378,8 +18378,11 @@ The active company's own profile and self-managed settings. Mounted under `/comp
 > `require_approved_labor_for_cost`. An unknown key is **404**. The write is **Admin-only**,
 > refuses any API token **403** (`API_TOKEN_FEATURE_FLAG`) before anything is read, is not an
 > MCP tool, and writes a **required** audit row (**503**, nothing changed, if it cannot be
-> written). Resolution is cached for `FEATURE_FLAG_CACHE_TTL_SECONDS` (default 30) and
-> invalidated on write. Callers that already passed `company_id` into
+> written). Resolution is cached for `FEATURE_FLAG_CACHE_TTL_SECONDS` (default 30).
+> When Redis is healthy a missing key is a miss; process memory is used only when
+> Redis is unavailable. Cache invalidation runs after the write commits. Labor-cost
+> callers pass the request session on a cache miss and do not open a second
+> `SessionLocal`. Callers that already passed `company_id` into
 > `labor_cost_service.is_labor_cost_rollup_enabled` / `is_approved_labor_required` pick up the
 > per-company value with no further change.
 
@@ -20353,7 +20356,10 @@ identifiers a subscriber needs to react and then re-fetch full detail via the au
   `GET /work-orders/{work_order_id}` with an authenticated request.
 
 Delivery is asynchronous (ARQ background worker), enqueued after the completion commits and
-best-effort — a webhook failure never affects the work-order completion. Note that the **internal**
+best-effort — a webhook failure never affects the work-order completion. Each endpoint is
+limited to 100 deliveries per minute. A throttle is not a failed delivery: the job is
+re-enqueued after the window, `failed_deliveries` is left unchanged, and a healthy
+endpoint is not deactivated. Note that the **internal**
 `WO_COMPLETED` notification (email to the tenant's own users) may carry richer context than the
 egressing webhook payload above.
 

@@ -237,7 +237,7 @@ def calculate_job_cost(db: Session, job_cost_id: int, company_id: int, user_id: 
         TimeEntry.work_order_id == job_cost.work_order_id,
         TimeEntry.clock_out.isnot(None),
     )
-    if is_approved_labor_required(company_id):
+    if is_approved_labor_required(company_id, db=db):
         time_entries = time_entries.filter(TimeEntry.approved.isnot(None))
     for (operation_id,) in time_entries.with_entities(TimeEntry.operation_id).distinct():
         if operation_id is not None:

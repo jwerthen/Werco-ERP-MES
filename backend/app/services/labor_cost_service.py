@@ -34,21 +34,22 @@ from app.core.config import settings
 from app.models.work_center import WorkCenter
 
 
-def is_labor_cost_rollup_enabled(company_id: Optional[int] = None) -> bool:
+def is_labor_cost_rollup_enabled(company_id: Optional[int] = None, db: Optional[Session] = None) -> bool:
     """Whether completion should auto-populate actual hours/cost + sync JobCost.
 
     OPT-IN, default OFF (Batch 7 product decision). ``company_id`` resolves the
     per-company override in ``company_feature_flags`` (migration 157); a missing
     row keeps ``settings.LABOR_COST_ROLLUP_ENABLED``. Omitting ``company_id``
     keeps the install-wide default so a caller that has not threaded a tenant
-    cannot accidentally enable rollup for everyone.
+    cannot accidentally enable rollup for everyone. A cache miss reads through
+    ``db`` (the request session) and never opens a second ``SessionLocal``.
     """
     from app.services.feature_flag_service import FLAG_LABOR_COST_ROLLUP, is_enabled
 
-    return is_enabled(company_id, FLAG_LABOR_COST_ROLLUP)
+    return is_enabled(company_id, FLAG_LABOR_COST_ROLLUP, db=db)
 
 
-def is_approved_labor_required(company_id: Optional[int] = None) -> bool:
+def is_approved_labor_required(company_id: Optional[int] = None, db: Optional[Session] = None) -> bool:
     """Whether labor-cost legs may count ONLY supervisor-approved TimeEntries (G5-A).
 
     OPT-IN, default OFF (so the labor-cost legs are byte-identical to pre-flag behavior
@@ -57,7 +58,7 @@ def is_approved_labor_required(company_id: Optional[int] = None) -> bool:
     """
     from app.services.feature_flag_service import FLAG_REQUIRE_APPROVED_LABOR, is_enabled
 
-    return is_enabled(company_id, FLAG_REQUIRE_APPROVED_LABOR)
+    return is_enabled(company_id, FLAG_REQUIRE_APPROVED_LABOR, db=db)
 
 
 def resolve_labor_rate(db: Session, company_id: int, work_center_id: Optional[int]) -> float:

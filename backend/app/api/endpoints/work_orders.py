@@ -623,7 +623,7 @@ def _apply_reconcile_cost_rollup(
     completed_wo_ids = {tr.resource_id for tr in transitions if tr.resource_type == "work_order"}
     if not completed_wo_ids:
         return
-    rollup_enabled = is_labor_cost_rollup_enabled(company_id)
+    rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
     try:
         audit = AuditService(db, current_user)
         for work_order in work_orders:
@@ -9306,7 +9306,7 @@ def complete_operation(
         ]
         # COST-3 (Batch 7, OPT-IN): the just-closed entries' hours roll into the
         # operation and work order, summed across every operator.
-        if is_labor_cost_rollup_enabled(company_id):
+        if is_labor_cost_rollup_enabled(company_id, db=db):
             rollup_labor_hours_for_closed_entries(work_order, operation, open_entries)
 
     if is_fully_complete:

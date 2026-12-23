@@ -45,18 +45,21 @@ async def send_webhook_task(webhook_id: int, event: str, payload: dict, company_
         # The webhook's own tenant is authoritative; fall back to the passed value.
         delivery_company_id = webhook.company_id if webhook.company_id is not None else company_id
 
-        # Check rate limit
+        # Check rate limit. A throttle is not a failed delivery: do not increment
+        # failed_deliveries or deactivate the endpoint. Re-enqueue after the window.
         if not await _check_rate_limit(webhook_id):
-            logger.warning(f"Rate limit exceeded for webhook {webhook_id}")
-            webhook_service.record_delivery(
+            logger.warning(f"Rate limit exceeded for webhook {webhook_id}; retrying after {RATE_LIMIT_WINDOW}s")
+            from app.core.queue import enqueue_job
+
+            await enqueue_job(
+                "send_webhook_job",
                 webhook_id=webhook_id,
                 event=event,
                 payload=payload,
-                error="Rate limit exceeded",
-                delivered=False,
                 company_id=delivery_company_id,
+                _defer_by=RATE_LIMIT_WINDOW,
             )
-            return {"delivered": False, "error": "Rate limit exceeded"}
+            return {"delivered": False, "throttled": True, "retry": True}
 
         # Prepare payload
         full_payload = {"event": event, "timestamp": datetime.utcnow().isoformat(), "data": payload}

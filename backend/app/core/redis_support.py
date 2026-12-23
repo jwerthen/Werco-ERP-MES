@@ -5,36 +5,44 @@ Every consumer that needs a process-wide Redis connection goes through
 and reused. ``None`` means Redis is not configured or the last connect failed —
 callers must treat that as "use the in-process fallback", never as a reason to
 skip a security check.
+
+A failed connect is retried after a short cooldown. A first failure must not
+disable Redis for the life of the process.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from typing import Optional
+import time
+from typing import Optional, Tuple
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+_RETRY_COOLDOWN_SECONDS = 1.0
+
 _lock = threading.Lock()
 _client = None
-_client_failed = False
+_failed_at = 0.0
 
 
 def get_sync_redis():
     """Return a decode-responses Redis client, or ``None`` when Redis is unavailable."""
-    global _client, _client_failed
+    global _client, _failed_at
     if not settings.REDIS_URL:
         return None
     if _client is not None:
         return _client
-    if _client_failed:
+    now = time.monotonic()
+    if _failed_at and (now - _failed_at) < _RETRY_COOLDOWN_SECONDS:
         return None
     with _lock:
         if _client is not None:
             return _client
-        if _client_failed:
+        now = time.monotonic()
+        if _failed_at and (now - _failed_at) < _RETRY_COOLDOWN_SECONDS:
             return None
         try:
             import redis
@@ -48,16 +56,17 @@ def get_sync_redis():
             )
             client.ping()
             _client = client
+            _failed_at = 0.0
             return _client
         except Exception as exc:
-            _client_failed = True
+            _failed_at = time.monotonic()
             logger.warning("Shared Redis client unavailable (%s); callers will use the in-process fallback", exc)
             return None
 
 
 def reset_sync_redis_for_tests() -> None:
     """Drop the cached client so a test can swap ``REDIS_URL`` or recover from a failure."""
-    global _client, _client_failed
+    global _client, _failed_at
     with _lock:
         if _client is not None:
             try:
@@ -65,18 +74,35 @@ def reset_sync_redis_for_tests() -> None:
             except Exception:
                 pass
         _client = None
-        _client_failed = False
+        _failed_at = 0.0
+
+
+def redis_is_healthy() -> bool:
+    """True when a live Redis client is available for this process."""
+    return get_sync_redis() is not None
+
+
+def redis_read(key: str) -> Tuple[bool, Optional[str]]:
+    """Read ``key``.
+
+    Returns ``(True, value_or_none)`` when Redis answered, including a miss
+    (``value`` is ``None``). Returns ``(False, None)`` when Redis is unavailable
+    so the caller may use the in-process fallback. A miss while Redis is healthy
+    must not fall through to process memory.
+    """
+    client = get_sync_redis()
+    if client is None:
+        return False, None
+    try:
+        return True, client.get(key)
+    except Exception as exc:
+        logger.warning("Redis GET failed for %s: %s", key, exc)
+        return False, None
 
 
 def redis_get(key: str) -> Optional[str]:
-    client = get_sync_redis()
-    if client is None:
-        return None
-    try:
-        return client.get(key)
-    except Exception as exc:
-        logger.warning("Redis GET failed for %s: %s", key, exc)
-        return None
+    _healthy, value = redis_read(key)
+    return value
 
 
 def redis_setex(key: str, ttl_seconds: int, value: str) -> bool:

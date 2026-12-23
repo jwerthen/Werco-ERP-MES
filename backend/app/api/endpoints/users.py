@@ -54,6 +54,7 @@ from app.schemas.user import (
 from app.schemas.user_tour import KNOWN_TOUR_IDS, TourCompletionItem, TourCompletionList
 from app.services import api_token_service, comment_service
 from app.services.audit_service import AuditService
+from app.services.auth_user_cache import load_password_hash_for_verification
 from app.services.hank_preference_service import get_hank_preference_values
 from app.services.import_service import ImportFileError, parse_import_file
 from app.services.notification_catalog import (
@@ -1454,7 +1455,8 @@ def change_own_password(
     """
     if not is_interactive_person(current_user):
         raise HTTPException(status_code=403, detail=PASSWORD_CHANGE_PEOPLE_ONLY)
-    if not verify_password(password_data.current_password, current_user.hashed_password):
+    current_hash = load_password_hash_for_verification(db, current_user)
+    if not current_hash or not verify_password(password_data.current_password, current_hash):
         raise HTTPException(status_code=400, detail="Current password is incorrect")
 
     with atomic_security_write(db):

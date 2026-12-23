@@ -329,7 +329,7 @@ class AnalyticsService:
         # (and the pieces cycled in them) count ONLY supervisor-approved entries (uniform
         # with the job-costing recompute + completion cost rollup, so the metrics agree on
         # which labor is "counted"). Default OFF -> no predicate -> byte-identical OEE.
-        if is_approved_labor_required(self.company_id):
+        if is_approved_labor_required(self.company_id, db=self.db):
             entry_query = entry_query.filter(TimeEntry.approved.isnot(None))
         attributed = attribute_time_entries(
             entry_query,
@@ -1517,7 +1517,7 @@ class AnalyticsService:
         # Resolve the OPT-IN cost-rollup flag for THIS company. Flag-OFF: surface no
         # computed labor/overhead so the report is consistently zero across live- and
         # reconcile-completed WOs (no path leaks a non-zero labor figure flag-OFF).
-        rollup_enabled = is_labor_cost_rollup_enabled(self.company_id)
+        rollup_enabled = is_labor_cost_rollup_enabled(self.company_id, db=self.db)
         query = self.db.query(WorkOrder).filter(
             WorkOrder.company_id == self.company_id,
             WorkOrder.status.in_([WorkOrderStatus.COMPLETE, WorkOrderStatus.CLOSED]),
