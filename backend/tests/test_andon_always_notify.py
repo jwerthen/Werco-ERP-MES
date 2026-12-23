@@ -509,6 +509,75 @@ def test_rolled_back_flag_does_not_silence_hold_alert(db_session, test_company, 
     )
 
 
+def test_uncommitted_email_row_does_not_suppress_blocker_retry(db_session, test_company, monkeypatch):
+    import app.jobs.notification_jobs as njobs
+    from app.models.notification import NotificationLog
+
+    seen = _tracking_reserve(monkeypatch)
+    monkeypatch.setattr(njobs, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(db_session, "close", lambda: None)
+    supervisor = _user(db_session, "lead@example.test", role=UserRole.SUPERVISOR)
+    actor = _user(db_session, "op@example.test", role=UserRole.OPERATOR)
+    hold = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_created",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=25,
+        user_id=actor.id,
+        severity="high",
+        event_payload={"title": "Material missing", "category": "material_missing"},
+    )
+    db_session.add(hold)
+    db_session.commit()
+
+    # Another dispatch holds every recipient's mandatory in-app slot and has not committed.
+    held_in_app = []
+    for user in (
+        db_session.query(User)
+        .filter(
+            User.company_id == test_company.id,
+            User.is_active.is_(True),
+            User.role.in_([UserRole.MANAGER, UserRole.SUPERVISOR]),
+        )
+        .all()
+    ):
+        key = ("wo.blocker_created", "", "work_order_blocker", 25, user.id, "in_app")
+        seen.add(key)
+        held_in_app.append(key)
+
+    first = asyncio.run(njobs.dispatch_notification_task(hold.id))
+    assert first == {"dispatched": False, "reason": "blocker_dedup_retry", "event_id": hold.id}
+    db_session.refresh(hold)
+    assert hold.notified_at is None
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == supervisor.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 0
+    )
+    assert (
+        db_session.query(NotificationLog)
+        .filter(NotificationLog.user_id == supervisor.id, NotificationLog.event_type == "wo.blocker_created")
+        .count()
+        == 0
+    )
+
+    # The in-app winner rolled back and released its slots.
+    for key in held_in_app:
+        seen.discard(key)
+    second = asyncio.run(njobs.dispatch_notification_task(hold.id))
+    assert second["dispatched"] is True
+    db_session.refresh(hold)
+    assert hold.notified_at is not None
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == supervisor.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 1
+    )
+
+
 def test_labor_ai_events_stay_off_the_email_recipient_list():
     from app.services.notification_catalog import LABOR_AI_IN_APP_ONLY_EVENTS
     from app.services.notification_email_recipients import EMAIL_EVENTS

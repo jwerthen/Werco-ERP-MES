@@ -3400,7 +3400,9 @@ company-scoped.
 > original hold alert and the Andon alert, whichever of those two events
 > dispatches first. A later bare or nest hold of the same operation still
 > notifies. If the flag notification rolls back, its Redis reservation is
-> released so the original hold can still alert. Always-notify uses a separate
+> released so the original hold can still alert. An uncommitted email, SMS, or
+> digest row does not count as that alert: the event stays pending until the
+> mandatory in-app row commits. Always-notify uses a separate
 > Redis dedup slot from the ordinary hold, and a second dispatch of the same
 > Andon event does not ping that list again. For the
 > Werco company the shipped default is

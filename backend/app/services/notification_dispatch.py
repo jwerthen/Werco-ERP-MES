@@ -645,14 +645,19 @@ def _already_notified_blocker_created(db: Session, *, company_id: int, user_id: 
     return False
 
 
-def blocker_created_alert_exists(db: Session, event) -> bool:
-    """True when any durable wo.blocker_created row already exists for this event's entity."""
+def committed_blocker_created_in_app_exists(db: Session, event) -> bool:
+    """True when a committed in-app wo.blocker_created row exists for this entity.
+
+    Email, SMS, and digest rows from the current uncommitted attempt do not
+    count. ``wo.blocker_created`` requires the in-app channel, so those rows
+    are not a delivered alert.
+    """
     related_type = getattr(event, "entity_type", None)
     related_id = getattr(event, "entity_id", None)
     company_id = getattr(event, "company_id", None)
     if related_id is None or company_id is None:
         return False
-    if (
+    return (
         db.query(Notification.id)
         .filter(
             Notification.company_id == company_id,
@@ -662,40 +667,16 @@ def blocker_created_alert_exists(db: Session, event) -> bool:
         )
         .first()
         is not None
-    ):
-        return True
-    if (
-        db.query(NotificationLog.id)
-        .filter(
-            NotificationLog.company_id == company_id,
-            NotificationLog.event_type == "wo.blocker_created",
-            NotificationLog.related_type == related_type,
-            NotificationLog.related_id == related_id,
-        )
-        .first()
-        is not None
-    ):
-        return True
-    digest_rows = (
-        db.query(DigestQueue)
-        .filter(
-            DigestQueue.company_id == company_id,
-            DigestQueue.event_type == "wo.blocker_created",
-        )
-        .all()
     )
-    for row in digest_rows:
-        data = row.event_data or {}
-        if data.get("related_type") == related_type and data.get("related_id") == related_id:
-            return True
-    return False
 
 
 def should_retry_blocker_dispatch(db: Session, event, created: int) -> bool:
-    """Leave a hold or flag event pending when dedup lost and no alert committed.
+    """Leave a hold or flag event pending when dedup lost and no in-app alert committed.
 
     An in-flight or rolled-back sibling can hold the Redis slot without a durable
-    row. Marking this event notified would silence the original audience.
+    row. This attempt's own uncommitted email, SMS, or digest rows must not
+    count as that durable alert. Marking the event notified would silence the
+    original audience if the in-app winner then rolls back.
     """
     if getattr(event, "event_type", None) != "work_order_blocker_created":
         return False
@@ -703,7 +684,7 @@ def should_retry_blocker_dispatch(db: Session, event, created: int) -> bool:
         return False
     if not dedup_reservation_lost():
         return False
-    return not blocker_created_alert_exists(db, event)
+    return not committed_blocker_created_in_app_exists(db, event)
 
 
 def _skip_blocker_created_recipient(
