@@ -137,6 +137,7 @@ const ALWAYS_RENDERED_NAV_LABELS = [
   // Overview (top-level links)
   'Dashboard',
   'Floor Exceptions',
+  'Live Andon',
   // Production: Shop Floor, Planning, and Laser Nests are groups.
   'Shop Floor',
   'Planning',

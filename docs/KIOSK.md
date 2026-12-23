@@ -5,9 +5,18 @@ terminals. It renders outside the normal app `Layout` and handles its own auth: 
 unauthenticated visitor gets the badge-login screen, never a redirect to `/login`. It is
 deliberately minimal — badge in, clock in to a queued job in two taps, record pieces
 (auto-finishing when recorded good reaches the required quantity; Finish job remains on this
-single-operator screen for a short close) / hold on the active job, and record process-sheet
+single-operator screen for a short close) / hold / **Andon** on the active job, and record process-sheet
 step data (see [Process steps](#process-steps-process-sheets-capture)). No supervisor verbs (inspection,
 labor approval, resume-from-hold, or any override) exist on this screen.
+
+**Andon (one-tap help).** On the running job the operator taps **Andon**, then one of
+Material, Tooling / Machine, Quality / Drawing, or Supervisor. That calls
+`POST /shop-floor/andon/raise` (kiosk tokens stay inside the `/shop-floor` fence), holds the
+operation, and files or flags an open `WorkOrderBlocker`. The crew station uses the same
+four buttons, then a badge scan so the badge holder is the audit actor. Acknowledge, On My
+Way, and Resolve stay on the office Live Andon board (`/andon`) and Floor Exceptions.
+Each raise and each SLA escalation also pings the Admin Settings Andon always-notify
+list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`).
 
 On `/shop-floor/operations?kiosk=1` (the default operator landing, inside `Layout`), an
 operator also sees the **Your First Shift** checklist card until they dismiss it. Progress

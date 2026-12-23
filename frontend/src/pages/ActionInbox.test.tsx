@@ -27,11 +27,20 @@ jest.mock('../services/api', () => ({
     dismissAIRecommendation: jest.fn(),
     sendAIRecommendationFeedback: jest.fn(),
     snoozeAIRecommendation: jest.fn(),
+    getAndonBoard: jest.fn().mockResolvedValue([]),
+    updateWorkOrderBlocker: jest.fn(),
+    respondAndonCall: jest.fn(),
+    resolveWorkOrderBlocker: jest.fn(),
   },
+}));
+
+jest.mock('../hooks/usePermissions', () => ({
+  usePermissions: () => ({ can: () => true }),
 }));
 
 const mockApi = api as jest.Mocked<typeof api>;
 beforeEach(() => {
+  mockApi.getAndonBoard.mockResolvedValue([]);
   mockApi.getOperationalInbox.mockResolvedValue({
     items: [],
     assignees: [],
@@ -70,6 +79,13 @@ describe('ActionInbox Top 3 hero', () => {
     jest.clearAllMocks();
     localStorage.clear();
     mockApi.getSetupHealth.mockResolvedValue(emptyHealth);
+    mockApi.getAndonBoard.mockResolvedValue([]);
+    mockApi.getOperationalInbox.mockResolvedValue({
+      items: [],
+      assignees: [],
+      checked_at: '2026-09-07T12:00:00Z',
+      truncated_sources: [],
+    });
   });
 
   it('renders the top 3 recommendations by score in the hero and the rest in the queue', async () => {
@@ -223,6 +239,13 @@ describe('ActionInbox Top 3 hero', () => {
 it('counts featured recommendations in Open Actions consistently across filter views', async () => {
   jest.clearAllMocks();
   localStorage.clear();
+  mockApi.getAndonBoard.mockResolvedValue([]);
+  mockApi.getOperationalInbox.mockResolvedValue({
+    items: [],
+    assignees: [],
+    checked_at: '2026-09-07T12:00:00Z',
+    truncated_sources: [],
+  });
   mockApi.getSetupHealth.mockResolvedValue(emptyHealth);
   mockApi.getAIRecommendations.mockResolvedValue(
     [1, 2, 3, 4].map(id => makeRecommendation({ id, title: `Counted ${id}`, score: 1 / id }))
@@ -285,6 +308,13 @@ describe('ActionInbox AI Accept & apply (ruling 3)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
+    mockApi.getAndonBoard.mockResolvedValue([]);
+    mockApi.getOperationalInbox.mockResolvedValue({
+      items: [],
+      assignees: [],
+      checked_at: '2026-09-07T12:00:00Z',
+      truncated_sources: [],
+    });
     mockApi.getSetupHealth.mockResolvedValue(emptyHealth);
   });
 

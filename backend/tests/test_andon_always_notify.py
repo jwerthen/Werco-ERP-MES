@@ -1,0 +1,201 @@
+"""Andon always-notify: Jon Werthen Jr. by email, Admin Settings override, dedupe."""
+
+import asyncio
+import json
+from unittest.mock import AsyncMock
+
+import app.services.notification_dispatch as dispatch
+from app.core.security import create_access_token
+from app.models.notification import Notification
+from app.models.operational_event import OperationalEvent
+from app.models.quote_config import QuoteSettings
+from app.models.user import User, UserRole
+from app.services.andon_always_notify import (
+    SETTING_KEY,
+    WERCO_ANDON_ALWAYS_NOTIFY_EMAILS,
+    always_notify_user_ids,
+    always_notify_users,
+)
+from app.services.notification_dispatch import dispatch_for_event
+
+
+def _headers(user):
+    token = create_access_token(subject=user.id, company_id=user.company_id)
+    return {"Authorization": f"Bearer {token}", "X-Requested-With": "XMLHttpRequest"}
+
+
+def _user(db, email, *, role=UserRole.OPERATOR, company_id=1, active=True):
+    user = User(
+        company_id=company_id,
+        email=email,
+        employee_id=email,
+        first_name=email.split("@")[0],
+        last_name="Notify",
+        hashed_password="unused",
+        role=role,
+        is_active=active,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def test_default_lookup_is_jon_werthen_jr_by_email_not_id(db_session, test_company):
+    junior = _user(db_session, "JMW@wercomfg.com")
+    _user(db_session, "jwerthen@wercomfg.com", role=UserRole.MANAGER)
+    assert WERCO_ANDON_ALWAYS_NOTIFY_EMAILS == ("jmw@wercomfg.com",)
+    assert always_notify_user_ids(db_session, test_company.id) == {junior.id}
+
+
+def test_missing_default_account_adds_nobody(db_session, test_company):
+    assert always_notify_users(db_session, test_company.id) == []
+
+
+def test_saved_list_overrides_the_email_default(db_session, test_company):
+    junior = _user(db_session, "jmw@wercomfg.com")
+    other = _user(db_session, "lead@example.test", role=UserRole.SUPERVISOR)
+    db_session.add(
+        QuoteSettings(
+            company_id=test_company.id,
+            setting_key=SETTING_KEY,
+            setting_value=json.dumps([other.id]),
+            setting_type="json",
+        )
+    )
+    db_session.commit()
+    assert always_notify_user_ids(db_session, test_company.id) == {other.id}
+    assert junior.id not in always_notify_user_ids(db_session, test_company.id)
+
+
+def test_admin_can_edit_and_restore_the_always_notify_list(client, db_session, admin_user):
+    junior = _user(db_session, "jmw@wercomfg.com")
+    other = _user(db_session, "lead@example.test", role=UserRole.SUPERVISOR)
+    listed = client.get("/api/v1/admin/settings/email-recipients", headers=_headers(admin_user))
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["andon_always_notify"]["user_ids"] == [junior.id]
+    saved = client.put(
+        "/api/v1/admin/settings/andon-always-notify",
+        json={"user_ids": [other.id]},
+        headers=_headers(admin_user),
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["andon_always_notify"]["user_ids"] == [other.id]
+    assert saved.json()["andon_always_notify"]["is_custom"] is True
+    restored = client.put(
+        "/api/v1/admin/settings/andon-always-notify",
+        json={"user_ids": None},
+        headers=_headers(admin_user),
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["andon_always_notify"]["user_ids"] == [junior.id]
+    assert restored.json()["andon_always_notify"]["is_custom"] is False
+
+
+def test_operator_cannot_edit_always_notify(client, operator_headers, db_session):
+    other = _user(db_session, "lead@example.test")
+    denied = client.put(
+        "/api/v1/admin/settings/andon-always-notify",
+        json={"user_ids": [other.id]},
+        headers=operator_headers,
+    )
+    assert denied.status_code == 403
+
+
+def _patch_dispatch(monkeypatch):
+    monkeypatch.setattr(dispatch, "enqueue_job", AsyncMock())
+    monkeypatch.setattr(dispatch, "_dedup_reserve", AsyncMock(return_value=True))
+
+
+def test_andon_raise_pings_junior_once_even_when_already_a_supervisor(db_session, test_company, monkeypatch):
+    _patch_dispatch(monkeypatch)
+    junior = _user(db_session, "jmw@wercomfg.com", role=UserRole.SUPERVISOR)
+    manager = _user(db_session, "mgr@example.test", role=UserRole.MANAGER)
+    actor = _user(db_session, "op@example.test", role=UserRole.OPERATOR)
+    event = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_created",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=11,
+        user_id=actor.id,
+        severity="high",
+        event_payload={"andon": True, "title": "Andon: Material", "category": "material_missing"},
+    )
+    created = asyncio.run(dispatch_for_event(db_session, event))
+    db_session.flush()
+    junior_rows = (
+        db_session.query(Notification)
+        .filter(Notification.user_id == junior.id, Notification.event_key == "wo.blocker_created")
+        .all()
+    )
+    manager_rows = (
+        db_session.query(Notification)
+        .filter(Notification.user_id == manager.id, Notification.event_key == "wo.blocker_created")
+        .all()
+    )
+    assert created >= 2
+    assert len(junior_rows) == 1
+    assert len(manager_rows) == 1
+
+
+def test_ordinary_hold_does_not_extra_ping_junior(db_session, test_company, monkeypatch):
+    _patch_dispatch(monkeypatch)
+    junior = _user(db_session, "jmw@wercomfg.com", role=UserRole.OPERATOR)
+    _user(db_session, "mgr@example.test", role=UserRole.MANAGER)
+    actor = _user(db_session, "op@example.test", role=UserRole.OPERATOR)
+    event = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_created",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=12,
+        user_id=actor.id,
+        severity="high",
+        event_payload={"title": "Material missing", "category": "material_missing"},
+    )
+    asyncio.run(dispatch_for_event(db_session, event))
+    db_session.flush()
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == junior.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 0
+    )
+
+
+def test_andon_escalation_pings_junior(db_session, test_company, monkeypatch):
+    _patch_dispatch(monkeypatch)
+    junior = _user(db_session, "jmw@wercomfg.com", role=UserRole.OPERATOR)
+    manager = _user(db_session, "mgr@example.test", role=UserRole.MANAGER)
+    event = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_escalated",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=13,
+        severity="critical",
+        event_payload={"andon": True, "from_tier": 0, "to_tier": 1, "title": "Andon: Material"},
+    )
+    asyncio.run(dispatch_for_event(db_session, event))
+    db_session.flush()
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == junior.id, Notification.event_key == "wo.blocker_escalated")
+        .count()
+        == 1
+    )
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == manager.id, Notification.event_key == "wo.blocker_escalated")
+        .count()
+        == 1
+    )
+
+
+def test_labor_ai_events_stay_off_the_email_recipient_list():
+    from app.services.notification_catalog import LABOR_AI_IN_APP_ONLY_EVENTS
+    from app.services.notification_email_recipients import EMAIL_EVENTS
+
+    for key in LABOR_AI_IN_APP_ONLY_EVENTS:
+        assert key not in EMAIL_EVENTS

@@ -9,6 +9,7 @@ from app.core.websocket import broadcast_dashboard_update, broadcast_shop_floor_
 from app.db.database import get_db
 from app.models.user import User, UserRole
 from app.models.work_order_blocker import WorkOrderBlocker
+from app.schemas.andon import AndonCallResponse
 from app.schemas.work_order_blocker import (
     BlockerOperationOutcome,
     OperationOpenBlocker,
@@ -18,6 +19,7 @@ from app.schemas.work_order_blocker import (
     WorkOrderBlockerUpdate,
     WorkOrderBlockerWriteResponse,
 )
+from app.services.andon_service import AndonService
 from app.services.audit_service import AuditService
 from app.services.work_order_blocker_service import BlockerResumeOutcome, WorkOrderBlockerService
 
@@ -45,6 +47,12 @@ def _response_fields(blocker: WorkOrderBlocker) -> dict:
         resolved_at=blocker.resolved_at,
         created_at=blocker.created_at,
         updated_at=blocker.updated_at,
+        escalation_tier=int(blocker.escalation_tier or 0),
+        last_escalated_at=blocker.last_escalated_at,
+        responded_at=blocker.responded_at,
+        responded_by=blocker.responded_by,
+        raised_via=blocker.raised_via,
+        sla_minutes=blocker.sla_minutes,
         work_order_number=blocker.work_order.work_order_number if blocker.work_order else None,
         operation_name=blocker.operation.name if blocker.operation else None,
         material_part_number=blocker.material_part.part_number if blocker.material_part else None,
@@ -146,6 +154,40 @@ def _broadcast_blocker(blocker: WorkOrderBlocker, event: str, *, company_id: int
             },
             company_id=company_id,
         )
+
+
+@router.get("/andon", response_model=List[AndonCallResponse])
+def list_andon_board(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Office live Andon board. Same rows as GET /shop-floor/andon."""
+    service = AndonService(db)
+    return [AndonCallResponse(**service.board_row(blocker)) for blocker in service.list_active(company_id=company_id)]
+
+
+@router.post("/{blocker_id}/respond", response_model=WorkOrderBlockerResponse)
+def respond_andon_call(
+    blocker_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPERVISOR])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """On My Way: stamp responded_at / responded_by and acknowledge an OPEN call."""
+    service = AndonService(db)
+    try:
+        blocker = service.respond(company_id=company_id, user=current_user, blocker_id=blocker_id, audit=audit)
+        db.commit()
+        db.refresh(blocker)
+        _broadcast_blocker(blocker, "andon_responded", company_id=company_id)
+        return _to_response(blocker)
+    except ValueError as exc:
+        db.rollback()
+        detail = str(exc)
+        status = 404 if "not found" in detail.lower() else 409
+        raise HTTPException(status_code=status, detail=detail) from exc
 
 
 @router.get("/", response_model=List[WorkOrderBlockerResponse])

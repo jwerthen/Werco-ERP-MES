@@ -1283,6 +1283,13 @@ class ApiService {
     return response.data;
   }
 
+  async updateAndonAlwaysNotify(userIds: number[] | null): Promise<EmailRecipientsSettings> {
+    const response = await this.api.put('/admin/settings/andon-always-notify', {
+      user_ids: userIds,
+    });
+    return response.data;
+  }
+
   async getAdminWorkCenterTypes(): Promise<{ types: string[]; in_use?: string[] }> {
     const response = await this.api.get('/admin/settings/work-center-types');
     return response.data;
@@ -3143,6 +3150,45 @@ class ApiService {
     const response = await this.api.post<WorkOrderBlockerWriteResult>(`/work-order-blockers/${blockerId}/resolve`, {
       resolution_note: resolutionNote,
     });
+    return response.data;
+  }
+
+  async getAndonBoard(): Promise<
+    Array<{
+      id: number;
+      work_order_id: number;
+      operation_id?: number | null;
+      work_order_number?: string | null;
+      operation_name?: string | null;
+      category: string;
+      severity: string;
+      status: string;
+      title: string;
+      escalation_tier: number;
+      sla_minutes?: number | null;
+      raised_via?: string | null;
+      reported_at: string;
+      acknowledged_at?: string | null;
+      responded_at?: string | null;
+      elapsed_seconds: number;
+    }>
+  > {
+    const response = await this.api.get('/work-order-blockers/andon');
+    return response.data;
+  }
+
+  async raiseAndonCall(data: {
+    operation_id: number;
+    button: 'material' | 'tooling_machine' | 'quality_drawing' | 'supervisor';
+    raised_via?: 'kiosk' | 'crew' | 'desktop' | 'office';
+    source?: string;
+  }) {
+    const response = await this.api.post('/shop-floor/andon/raise', data);
+    return response.data;
+  }
+
+  async respondAndonCall(blockerId: number): Promise<WorkOrderBlocker> {
+    const response = await this.api.post<WorkOrderBlocker>(`/work-order-blockers/${blockerId}/respond`);
     return response.data;
   }
 

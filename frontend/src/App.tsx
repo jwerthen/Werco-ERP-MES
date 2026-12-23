@@ -57,6 +57,7 @@ const SetupWizard = lazyWithRetry(() => import('./pages/SetupWizard'));
 const ImportCenter = lazyWithRetry(() => import('./pages/ImportCenter'));
 const SearchResults = lazyWithRetry(() => import('./pages/SearchResults'));
 const ActionInbox = lazyWithRetry(() => import('./pages/ActionInbox'));
+const AndonBoard = lazyWithRetry(() => import('./pages/AndonBoard'));
 const Notifications = lazyWithRetry(() => import('./pages/Notifications'));
 const MySettings = lazyWithRetry(() => import('./pages/MySettings'));
 const Warehouse = lazyWithRetry(() => import('./pages/Warehouse'));
@@ -697,6 +698,18 @@ function AppRoutes() {
               <Layout>
                 <LazyRoute>
                   <ActionInbox />
+                </LazyRoute>
+              </Layout>
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path="/andon"
+          element={
+            <PrivateRoute>
+              <Layout>
+                <LazyRoute>
+                  <AndonBoard />
                 </LazyRoute>
               </Layout>
             </PrivateRoute>

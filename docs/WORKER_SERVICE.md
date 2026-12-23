@@ -12,11 +12,11 @@ CI/CD worker upload path is active (verified 2026-09-08). The original cutover a
 below is historical; it does not establish current cron settings. Each worker release
 requires the identity gate in [§6](#shared-worker-release-verification).
 
-**Hank follow-up rollout:** the current worker declares **18** crons (15 before the three Labor AI
-crons of 2026-12-05). Production
+**Hank follow-up rollout:** the current worker declares **19** crons (18 before the Andon SLA cron
+`escalate_andon_sla_job`; 15 before the three Labor AI crons of 2026-12-05). Production
 previously selected `none` after quote-nesting retirement. Enable Hank with the exact
 allowlist **`WORKER_CRON_JOBS=check_hank_watches_job`**; it keeps every unrelated
-schedule disabled (17 of 18 suppressed; 14 of 15 before Labor AI). Deploy matching API/worker/frontend releases and verify the
+schedule disabled (18 of 19 suppressed; 17 of 18 before Andon; 14 of 15 before Labor AI). Deploy matching API/worker/frontend releases and verify the
 selected cron plus active release/heartbeat. See [the current rollout procedure](
 WORKER_DEPLOYMENT_RUNBOOK.md#current-hank-follow-up-release-procedure).
 
@@ -24,7 +24,7 @@ WORKER_DEPLOYMENT_RUNBOOK.md#current-hank-follow-up-release-procedure).
 (daily at 06:15 shop time, America/Chicago), sends `maintenance.due` /
 `maintenance.overdue`, in-app only. An allowlist does not pick up a
 new cron, so a worker on the Hank-only allowlist above never runs it: the owner adds it,
-**`WORKER_CRON_JOBS=check_hank_watches_job,check_maintenance_due_job`** (16 of 18 suppressed; 13 of
+**`WORKER_CRON_JOBS=check_hank_watches_job,check_maintenance_due_job`** (17 of 19 suppressed; 16 of 18 before Andon; 13 of
 15 before Labor AI). The
 current production value is **not verified** here; read it on `werco-worker` → Variables first and
 add the job to whatever it holds (a `none` value means no cron runs at all; an `all` or `-` exclusion
@@ -197,6 +197,7 @@ table, this table wins.
 | Cron | When (shop time, America/Chicago) | What it does | Safe to arm now? | What it needs first |
 |---|---|---|---|---|
 | `relay_pending_notifications_job` | every 5 min | Re-enqueues catalog events whose after-commit enqueue was lost (`notified_at IS NULL`). Bounded: 24 h floor, 2 min grace, 500 a pass. | **Yes** | Nothing. |
+| `escalate_andon_sla_job` | every 5 min | Escalates OPEN (unacknowledged) Andon / blocker calls whose lead / supervisor / manager SLA has elapsed. Writes `escalation_tier`, emits `work_order_blocker_escalated` (`wo.blocker_escalated`). Does not send Labor AI email. | **Yes** | Migration 157. |
 | `check_hank_watches_job` | every 5 min | Checks at most 100 saved personal watches; a match is one private in-app notice. No email, no business write. | **Yes** | Migration 109 (already applied). |
 | `run_oee_auto_calc_job` | 02:30 daily | Writes each company's previous production day of OEE (`calculation_source='auto'`); never overwrites `manual`. Previous production day only: **no backfill**, so a day it never ran for, or a later labor correction (e.g. a Labor Review set-clock-out), is never re-derived by this cron. | **Yes** | Nothing. |
 | `cleanup_runtime_metrics_job` | 02:15 daily | Physically deletes anonymous browser performance samples older than 30 days. | **Yes** | Nothing. |
@@ -281,7 +282,7 @@ case/whitespace rules: `docs/ENVIRONMENT_VARIABLES.md` → Background worker (AR
 > **The `SUPPRESSED` log line reads correctly for either shape.** It diffs the registered
 > crons against `ALL_CRON_JOBS` by object identity, and the denylist path filters that same
 > list rather than rebuilding it, so what it prints is exact:
-> `ARQ worker cron: 1 of 18 cron jobs SUPPRESSED by WORKER_CRON_JOBS='all,-run_mrp_review_job': cron:run_mrp_review_job`
+> `ARQ worker cron: 1 of 19 cron jobs SUPPRESSED by WORKER_CRON_JOBS='all,-run_mrp_review_job': cron:run_mrp_review_job`
 
 ---
 
@@ -474,7 +475,7 @@ With `WORKER_CRON_JOBS=none`, enable the deploy and watch the log. You should se
 ```
 ARQ worker starting up (environment=production, release=<sha>)
 ARQ worker Redis: redis://<host>:6379/0 [source=REDIS_URL, auth=password] | queue=arq:queue
-ARQ worker cron: 18 of 18 cron jobs SUPPRESSED by WORKER_CRON_JOBS='none': ...
+ARQ worker cron: 19 of 19 cron jobs SUPPRESSED by WORKER_CRON_JOBS='none': ...
 ARQ worker cron: none armed; draining enqueue-driven jobs only
 ARQ worker ready (27 job functions registered)
 ```

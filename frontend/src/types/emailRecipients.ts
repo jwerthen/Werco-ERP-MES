@@ -28,7 +28,15 @@ export interface EmailRecipientEvent {
   reaches_nobody: boolean;
 }
 
+export interface AndonAlwaysNotifySettings {
+  user_ids: number[];
+  is_custom: boolean;
+  missing_default_emails: string[];
+  default_emails: string[];
+}
+
 export interface EmailRecipientsSettings {
   events: EmailRecipientEvent[];
   users: EmailRecipientUser[];
+  andon_always_notify?: AndonAlwaysNotifySettings;
 }

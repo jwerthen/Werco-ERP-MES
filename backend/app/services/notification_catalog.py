@@ -137,9 +137,25 @@ def resolve_blocker_created(db, event, company_id: int) -> List:
     """
     payload = event.event_payload or {}
     category = payload.get("category")
+    extra = []
     if category == "material_missing":
-        return _users_by_department(db, ("Purchasing", "Inventory"), company_id)
-    return []
+        extra.extend(_users_by_department(db, ("Purchasing", "Inventory"), company_id))
+    extra.extend(_andon_always_notify(db, event, company_id))
+    return extra
+
+
+def resolve_blocker_escalated(db, event, company_id: int) -> List:
+    """Andon SLA escalations also reach the always-notify list (Jon Werthen Jr. by default)."""
+    return _andon_always_notify(db, event, company_id)
+
+
+def _andon_always_notify(db, event, company_id: int) -> List:
+    from app.services.andon_always_notify import always_notify_users, event_needs_always_notify
+
+    event_key = SOURCE_EVENT_TYPE_TO_KEY.get(getattr(event, "event_type", None))
+    if not event_needs_always_notify(event_key or "", getattr(event, "event_payload", None)):
+        return []
+    return always_notify_users(db, company_id)
 
 
 def resolve_po_creator(db, event, company_id: int) -> List:
@@ -357,6 +373,7 @@ _ENTRIES: List[CatalogEntry] = [
         sms_eligible=True,
         source_event_types=("work_order_blocker_escalated",),
         roles=(UserRole.MANAGER, UserRole.SUPERVISOR),
+        resolver=resolve_blocker_escalated,
     ),
     CatalogEntry(
         event_key="wo.blocker_resolved",

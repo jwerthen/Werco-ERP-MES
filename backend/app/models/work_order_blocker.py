@@ -94,6 +94,7 @@ class WorkOrderBlocker(Base, TenantMixin):
         Index("ix_work_order_blockers_company_category", "company_id", "category", "status"),
         Index("ix_work_order_blockers_company_work_order", "company_id", "work_order_id", "status"),
         Index("ix_work_order_blockers_company_operation", "company_id", "operation_id", "status"),
+        Index("ix_work_order_blockers_company_escalation", "company_id", "status", "escalation_tier"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -122,6 +123,15 @@ class WorkOrderBlocker(Base, TenantMixin):
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
+    # Lean Phase 2a Andon: escalation / SLA / response tracking. Defaulted so
+    # every pre-157 row stays a valid open blocker at tier 0.
+    escalation_tier = Column(Integer, nullable=False, default=0, server_default="0")
+    last_escalated_at = Column(DateTime(timezone=True), nullable=True)
+    responded_at = Column(DateTime(timezone=True), nullable=True)
+    responded_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    raised_via = Column(String(20), nullable=True)
+    sla_minutes = Column(Integer, nullable=True)
+
     work_order = relationship("WorkOrder")
     operation = relationship("WorkOrderOperation")
     material_part = relationship("Part")
@@ -129,3 +139,4 @@ class WorkOrderBlocker(Base, TenantMixin):
     reporter = relationship("User", foreign_keys=[reported_by])
     assignee = relationship("User", foreign_keys=[assigned_to])
     resolver = relationship("User", foreign_keys=[resolved_by])
+    responder = relationship("User", foreign_keys=[responded_by])

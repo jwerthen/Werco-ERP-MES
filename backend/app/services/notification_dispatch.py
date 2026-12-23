@@ -568,6 +568,7 @@ async def _fan_out(
     context: Optional[Dict],
     sms_identifier: Optional[str] = None,
     sms_detail: Optional[str] = None,
+    always_notify_ids: Optional[set] = None,
 ) -> int:
     """Fan out to every recipient/channel. Adds rows + enqueues emails; does NOT commit.
 
@@ -589,11 +590,14 @@ async def _fan_out(
     # Preserve existing in-app/SMS audiences. Explicit email subscribers can be
     # any active company user, including the actor, regardless of role or prefs.
     selected_email_ids = email_recipient_ids(db, company_id, entry.event_key)
+    always_notify_ids = set(always_notify_ids or ())
+    if always_notify_ids and selected_email_ids is not None:
+        selected_email_ids = set(selected_email_ids) | always_notify_ids
     recipients: Dict[int, User] = {}
     for user in candidates:
         if user is None:
             continue
-        if actor_user_id is not None and user.id == actor_user_id:
+        if actor_user_id is not None and user.id == actor_user_id and user.id not in always_notify_ids:
             continue
         if not getattr(user, "is_active", False) or user.company_id != company_id:
             continue
@@ -922,6 +926,13 @@ async def dispatch_for_event(db: Session, event) -> int:
     related_id = event.entity_id
     candidates = _recipients_for_entry(db, entry, event, event.company_id)
     receipt_context = _receipt_email_context(event)
+    from app.services.andon_always_notify import always_notify_user_ids, event_needs_always_notify
+
+    always_ids = (
+        always_notify_user_ids(db, event.company_id)
+        if event_needs_always_notify(entry.event_key, event.event_payload)
+        else set()
+    )
 
     return await _fan_out(
         db,
@@ -940,6 +951,7 @@ async def dispatch_for_event(db: Session, event) -> int:
         # label, never from the payload at large (§3.4).
         sms_identifier=_payload_identifier(event.event_payload or {}),
         sms_detail=_payload_sms_detail(event.event_payload or {}),
+        always_notify_ids=always_ids,
     )
 
 

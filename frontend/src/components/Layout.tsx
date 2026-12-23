@@ -119,6 +119,7 @@ const navSections: NavSection[] = [
     items: [
       { name: 'Dashboard', href: '/', icon: HomeIcon },
       { name: 'Floor Exceptions', href: '/action-inbox', icon: BellAlertIcon },
+      { name: 'Live Andon', href: '/andon', icon: BellAlertIcon },
       { name: 'Notifications', href: '/notifications', icon: BellIcon },
     ],
   },

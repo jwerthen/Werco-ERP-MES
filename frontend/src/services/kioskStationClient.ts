@@ -457,6 +457,19 @@ export async function fetchDocumentBlob(operatorToken: string, documentId: numbe
   return URL.createObjectURL(blob);
 }
 
+/** POST /shop-floor/andon/raise — one-tap Andon; badge token, shop-floor fence. */
+export async function raiseAndonCall(
+  operatorToken: string,
+  data: {
+    operation_id: number;
+    button: 'material' | 'tooling_machine' | 'quality_drawing' | 'supervisor';
+    raised_via: 'crew';
+    source: string;
+  }
+): Promise<unknown> {
+  return operatorFetch(operatorToken, 'POST', '/shop-floor/andon/raise', data);
+}
+
 /** PUT /shop-floor/operations/{id}/hold — files the structured blocker. */
 export async function holdOperation(
   operatorToken: string,

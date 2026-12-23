@@ -3371,6 +3371,25 @@ company-scoped.
 > resume happens, where it lands, or what it audits changed** — the operation's `log_status_change`
 > row is still written if and only if the operation actually moved.
 >
+> **Andon (Lean Phase 2a).** One-tap help calls reuse `WorkOrderBlocker`. Raise and the live
+> board live under `/shop-floor` so a badge-minted kiosk token can call them:
+> `POST /shop-floor/andon/raise` (`operation_id`, `button` = `material` | `tooling_machine` |
+> `quality_drawing` | `supervisor`, optional `raised_via` / `source`) holds the operation and
+> files or flags an OPEN blocker; `GET /shop-floor/andon` and `GET /work-order-blockers/andon`
+> list unresolved calls with `escalation_tier`, `elapsed_seconds`, `responded_at`.
+> `POST /work-order-blockers/{id}/respond` is **On My Way** (Admin / Manager / Supervisor):
+> stamps `responded_at` / `responded_by` and acknowledges an OPEN call. Acknowledge stays
+> `PUT /work-order-blockers/{id}` with `status: acknowledged`. Resolve stays
+> `POST /work-order-blockers/{id}/resolve`. The five-minute worker cron
+> `escalate_andon_sla_job` bumps OPEN (unacknowledged) calls across lead / supervisor /
+> manager SLA windows (`ANDON_SLA_*_MINUTES`) and emits `work_order_blocker_escalated`
+> (`wo.blocker_escalated`). Acknowledged calls do not escalate. Labor AI email remains off.
+> Every Andon raise (`work_order_blocker_created` with `andon: true`) and every Andon SLA
+> escalation also notifies the always-notify list, in addition to that event's normal
+> recipients and de-duplicated by user id. For the Werco company the shipped default is
+> Jon Werthen Jr., resolved by active-user lookup of `jmw@wercomfg.com` (never a numeric
+> id). Administrators edit the list at `PUT /admin/settings/andon-always-notify`.
+>
 > **The router's other two verbs are unchanged.** `GET /work-order-blockers/` (the list) and
 > `POST /work-order-blockers/work-orders/{work_order_id}` (file a blocker) still answer
 > `WorkOrderBlockerResponse` and carry **no** `operation_outcome`. That is deliberate rather than
@@ -18231,8 +18250,9 @@ environment variable.
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/admin/settings/audit-log` | Settings/quote-config change history (filterable, up to 1yr) | Admin |
-| GET | `/admin/settings/email-recipients` | Email types, selections, missing defaults and the company's user directory. Each event also carries who it **actually reaches** today: `audience_source` (`selected` = the saved or shipped list, exclusive; `automatic` = the catalog's roles or departments with each person's own email choice applied), `reaches_user_ids` (deliverable addresses only), `depends_on_record` (the event also reaches people derived from the record, e.g. its creator) and `reaches_nobody` | Admin |
+| GET | `/admin/settings/email-recipients` | Email types, selections, missing defaults and the company's user directory. Each event also carries who it **actually reaches** today: `audience_source` (`selected` = the saved or shipped list, exclusive; `automatic` = the catalog's roles or departments with each person's own email choice applied), `reaches_user_ids` (deliverable addresses only), `depends_on_record` (the event also reaches people derived from the record, e.g. its creator) and `reaches_nobody`. Also returns `andon_always_notify` (the extra Andon ping list) | Admin |
 | PUT | `/admin/settings/email-recipients/{event_key}` | Set one email type's recipients (`{"user_ids": [...]}`; `null` restores the default). **400** on an unknown email type, a Labor AI alert key (`labor.clocks_open_after_shift`, `labor_ai.daily_summary`, `labor_ai.paused` — in-app only), or on a user who is not an active user of this company with a deliverable address | Admin |
+| PUT | `/admin/settings/andon-always-notify` | Set the Andon always-notify list (`{"user_ids": [...]}`; `null` restores the Werco default of Jon Werthen Jr. by `jmw@wercomfg.com`; `[]` turns the extra ping off). **400** if a selected user is not an active company user with a deliverable address | Admin |
 | GET | `/admin/settings/work-center-rates` | Work centers with their hourly rates (`include_inactive` default false) | Admin |
 | GET | `/admin/settings/laser-thickness-routes` | Inclusive inch windows that pick a laser when nest import has no explicit work center | Admin |
 | POST | `/admin/settings/laser-thickness-routes` | Create a thickness window. **409** if it overlaps an active window; **404** if the work center is not this company's; **400** if it is not a laser | Admin |

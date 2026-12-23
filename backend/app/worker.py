@@ -389,6 +389,13 @@ async def labor_ai_daily_summary_job(ctx):
     return await labor_ai_daily_summary_task()
 
 
+async def escalate_andon_sla_job(ctx):
+    """Every 5 minutes: escalate OPEN Andon calls whose SLA windows have elapsed."""
+    from app.jobs.andon_jobs import escalate_andon_sla_task
+
+    return await escalate_andon_sla_task()
+
+
 async def dispatch_notification_direct_job(
     ctx,
     *,
@@ -455,6 +462,10 @@ ALL_CRON_JOBS: List[CronJob] = [
     cron(labor_ai_sweep_job, minute={2, 17, 32, 47}),  # every 15 min at :02/:17/:32/:47
     cron(learn_labor_standards_job, hour=1, minute=45),  # 1:45 AM daily -- WRITES standards + estimates
     cron(labor_ai_daily_summary_job, hour=6, minute=20),  # 6:20 AM daily -- sends in-app only
+    # Andon SLA (Lean Phase 2a). Escalates OPEN blockers past lead / supervisor /
+    # manager windows. Writes tier + OperationalEvent (catalog wo.blocker_escalated).
+    # Does not send Labor AI email and creates no PO or WO.
+    cron(escalate_andon_sla_job, minute=set(range(0, 60, 5))),
 ]
 keep_cron_results(ALL_CRON_JOBS)  # arq.cron() keeps no result; record_cron_run reads it back
 
@@ -826,6 +837,7 @@ class WorkerSettings:
         labor_ai_sweep_job,
         learn_labor_standards_job,
         labor_ai_daily_summary_job,
+        escalate_andon_sla_job,
     ]
 
     # Cron jobs (scheduled tasks). Defined in ALL_CRON_JOBS above; WORKER_CRON_JOBS narrows

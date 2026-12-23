@@ -245,6 +245,7 @@ class TestTheCronInventoryIsStable:
             "labor_ai_sweep_job",
             "learn_labor_standards_job",
             "labor_ai_daily_summary_job",
+            "escalate_andon_sla_job",
         }
 
 
@@ -691,8 +692,8 @@ class TestTheOwnersMrpCutover:
         selected = select_cron_jobs(OWNER_EXCLUSION_VALUE)
         names = {job.name.removeprefix("cron:") for job in selected}
 
-        assert len(selected) == 17
-        assert len(ALL_CRON_JOBS) == 18
+        assert len(selected) == 18
+        assert len(ALL_CRON_JOBS) == 19
         assert "run_mrp_review_job" not in names
         assert names == {
             "send_daily_digest_job",
@@ -712,6 +713,7 @@ class TestTheOwnersMrpCutover:
             "labor_ai_sweep_job",
             "learn_labor_standards_job",
             "labor_ai_daily_summary_job",
+            "escalate_andon_sla_job",
         }
 
     def test_exclusion_follows_new_jobs_while_legacy_allowlist_stays_frozen(self):
@@ -728,6 +730,7 @@ class TestTheOwnersMrpCutover:
             "cron:labor_ai_sweep_job",
             "cron:learn_labor_standards_job",
             "cron:labor_ai_daily_summary_job",
+            "cron:escalate_andon_sla_job",
         }
         assert {id(job) for job in by_allowlist} < {id(job) for job in by_exclusion}
 
@@ -742,7 +745,7 @@ class TestTheOwnersMrpCutover:
 
         worker = importlib.reload(worker)
         try:
-            assert len(worker.WorkerSettings.cron_jobs) == 17
+            assert len(worker.WorkerSettings.cron_jobs) == 18
             assert MRP_CRON not in [job.name for job in worker.WorkerSettings.cron_jobs]
             assert worker.run_mrp_review_job in worker.WorkerSettings.functions
         finally:
@@ -765,9 +768,9 @@ class TestTheOwnersMrpCutover:
                 await worker.startup({})
             text = caplog.text
 
-            assert "1 of 18 cron jobs SUPPRESSED" in text
+            assert "1 of 19 cron jobs SUPPRESSED" in text
             assert repr(OWNER_EXCLUSION_VALUE) in text
-            assert "17 job(s) armed" in text
+            assert "18 job(s) armed" in text
             # Once, in the SUPPRESSED warning -- never among the armed "next run" lines.
             assert text.count(MRP_CRON) == 1
             assert "cron:poll_tracking_job -> next run" in text

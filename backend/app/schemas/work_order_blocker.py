@@ -61,6 +61,12 @@ class WorkOrderBlockerResponse(UTCModel):
     work_order_number: Optional[str] = None
     operation_name: Optional[str] = None
     material_part_number: Optional[str] = None
+    escalation_tier: int = 0
+    last_escalated_at: Optional[datetime] = None
+    responded_at: Optional[datetime] = None
+    responded_by: Optional[int] = None
+    raised_via: Optional[str] = None
+    sla_minutes: Optional[int] = None
 
     class Config:
         from_attributes = True

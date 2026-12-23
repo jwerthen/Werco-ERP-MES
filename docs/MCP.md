@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **847 tools** — 16 hand-written *convenience* tools plus
-**831 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **852 tools** — 16 hand-written *convenience* tools plus
+**836 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -522,6 +522,17 @@ joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_UNIT_OPERATIONS`). No e
 (`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **831** generated, 17
 shadowed (847 tools). The new read joins the read-only catalog (8 convenience + **341** generated).
 See [API.md → Laser Nests](API.md#laser-nests).
+
+**Re-checked on 2026-12-22 after one-tap Andon with escalation SLAs** (Lean Phase 2a, migration
+`157`): five generated tools were added — `list_andon_calls` (`GET /shop-floor/andon`),
+`raise_andon_call` (`POST /shop-floor/andon/raise`), `list_andon_board`
+(`GET /work-order-blockers/andon`), `respond_andon_call`
+(`POST /work-order-blockers/{blocker_id}/respond`), and `update_andon_always_notify`
+(`PUT /admin/settings/andon-always-notify`). No existing name shifted
+(`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **836** generated, 17
+shadowed (852 tools). The two Andon reads join the read-only catalog (8 convenience +
+**343** generated). `update_andon_always_notify` carries the denied `Admin Settings` tag, so it
+stays off the read-only catalog. See [API.md](API.md) → Andon.
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.

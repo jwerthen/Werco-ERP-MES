@@ -408,6 +408,9 @@ reconciled when opened in its detail / operations-list views; nothing is permane
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT` | No | `250` | Max number of open work orders the dashboard read path reconciles per request (the most-recently-touched first). Bounds the reconcile cost/write-amplification on a large open-WO set. |
+| `ANDON_SLA_LEAD_MINUTES` | No | `1.5` | Minutes an OPEN Andon call may wait before escalating to tier 1 (lead). Multiplied by severity in `andon_sla.py`. |
+| `ANDON_SLA_SUPERVISOR_MINUTES` | No | `5` | Additional minutes after the lead window before tier 2 (supervisor). |
+| `ANDON_SLA_MANAGER_MINUTES` | No | `15` | Additional minutes after the supervisor window before tier 3 (manager). |
 
 > **Note:** when a single dashboard run **fills this cap exactly**, the handler logs a **WARNING**
 > ("the shop has outgrown read-path reconcile") — that is the operational signal that the open-WO set has
@@ -531,7 +534,7 @@ variables to claim physical verification or bypass the explicit observation work
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `WORKER_CRON_JOBS` | No | all | Which scheduled jobs the worker registers. Unset or `all` → every cron (18 of them; the three Labor AI crons were added 2026-12-05). `none` → no crons; the worker still drains enqueue-driven jobs (notifications, webhooks, labels, completion signals, Hank PDF intake). A comma-separated list of job names arms **exactly** those (allowlist). A `-` prefix **excludes** a job from the full set (denylist): `all,-run_mrp_review_job`. The two shapes may not be mixed. **An unrecognised name is a hard startup error, not a silent skip — a negated one included.** `none` is the correct value for a first-ever boot — several crons write or email in bulk on their first run. Full syntax below |
+| `WORKER_CRON_JOBS` | No | all | Which scheduled jobs the worker registers. Unset or `all` → every cron (19 of them; the Andon SLA cron `escalate_andon_sla_job` was added with Lean Phase 2a). `none` → no crons; the worker still drains enqueue-driven jobs (notifications, webhooks, labels, completion signals, Hank PDF intake). A comma-separated list of job names arms **exactly** those (allowlist). A `-` prefix **excludes** a job from the full set (denylist): `all,-run_mrp_review_job`. The two shapes may not be mixed. **An unrecognised name is a hard startup error, not a silent skip — a negated one included.** `none` is the correct value for a first-ever boot — several crons write or email in bulk on their first run. Full syntax below |
 | `TZ` | No | UTC | Container timezone. **Does not move any cron**: since 2026-11-23 `WorkerSettings.timezone` pins arq's cron zone to America/Chicago in code (`app.core.worker_schedule.SHOP_TIMEZONE`), so `hour=6` fires at 06:00 Central, daylight saving included, whatever `TZ` is. `TZ` affects only log timestamps and other local-time reads in the process |
 
 #### `WORKER_CRON_JOBS` syntax
