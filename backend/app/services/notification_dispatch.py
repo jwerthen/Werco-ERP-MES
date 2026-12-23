@@ -540,7 +540,9 @@ async def _dedup_reserve(event_key: str, related_type, related_id, user_id: int,
 
     ``scope="andon"`` keeps an Andon raise off the ordinary-hold reservation for
     the same blocker, so always-notify can still fire after a hold ping. A second
-    dispatch of that same Andon event still loses the Andon slot.
+    dispatch of that same Andon event still loses the Andon slot. Flagging a hold
+    still reserves the ordinary-hold slot for the original audience, so whichever
+    of the two events dispatches first, that audience is notified once.
     """
     try:
         redis = await get_redis_pool()
@@ -599,6 +601,37 @@ def _already_notified_blocker_created(db: Session, *, company_id: int, user_id: 
     return False
 
 
+def _skip_blocker_created_recipient(
+    db: Session,
+    *,
+    company_id: int,
+    user_id: int,
+    related_type,
+    related_id,
+    always_notify_ids: set,
+    skip_prior_blocker_audience: bool,
+    skip_already_notified_blocker: bool,
+) -> bool:
+    """Skip a second ``wo.blocker_created`` alert for the same blocker.
+
+    Flagging a hold skips the original audience once that hold has already
+    notified them, and still lets always-notify through. The ordinary-hold
+    dispatch skips anyone who already received this blocker's alert, including
+    when the flag event committed first.
+    """
+    if not skip_prior_blocker_audience and not skip_already_notified_blocker:
+        return False
+    if skip_prior_blocker_audience and user_id in always_notify_ids:
+        return False
+    return _already_notified_blocker_created(
+        db,
+        company_id=company_id,
+        user_id=user_id,
+        related_type=related_type,
+        related_id=related_id,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Shared fan-out
 # ---------------------------------------------------------------------------
@@ -623,6 +656,8 @@ async def _fan_out(
     always_notify_ids: Optional[set] = None,
     dedup_scope: str = "",
     skip_prior_blocker_audience: bool = False,
+    skip_already_notified_blocker: bool = False,
+    share_ordinary_hold_slot: bool = False,
 ) -> int:
     """Fan out to every recipient/channel. Adds rows + enqueues emails; does NOT commit.
 
@@ -655,16 +690,15 @@ async def _fan_out(
             continue
         if not getattr(user, "is_active", False) or user.company_id != company_id:
             continue
-        if (
-            skip_prior_blocker_audience
-            and user.id not in always_notify_ids
-            and _already_notified_blocker_created(
-                db,
-                company_id=company_id,
-                user_id=user.id,
-                related_type=related_type,
-                related_id=related_id,
-            )
+        if _skip_blocker_created_recipient(
+            db,
+            company_id=company_id,
+            user_id=user.id,
+            related_type=related_type,
+            related_id=related_id,
+            always_notify_ids=always_notify_ids,
+            skip_prior_blocker_audience=skip_prior_blocker_audience,
+            skip_already_notified_blocker=skip_already_notified_blocker,
         ):
             continue
         recipients[user.id] = user
@@ -676,16 +710,15 @@ async def _fan_out(
             .filter(User.company_id == company_id, User.is_active.is_(True), User.id.in_(selected_email_ids))
             .all()
         ):
-            if (
-                skip_prior_blocker_audience
-                and user.id not in always_notify_ids
-                and _already_notified_blocker_created(
-                    db,
-                    company_id=company_id,
-                    user_id=user.id,
-                    related_type=related_type,
-                    related_id=related_id,
-                )
+            if _skip_blocker_created_recipient(
+                db,
+                company_id=company_id,
+                user_id=user.id,
+                related_type=related_type,
+                related_id=related_id,
+                always_notify_ids=always_notify_ids,
+                skip_prior_blocker_audience=skip_prior_blocker_audience,
+                skip_already_notified_blocker=skip_already_notified_blocker,
             ):
                 continue
             recipients[user.id] = user
@@ -759,8 +792,19 @@ async def _fan_out(
 
         in_app_id: Optional[int] = None
 
+        if share_ordinary_hold_slot and user.id in always_notify_ids:
+            # Claim the ordinary-hold slot so a later or concurrent hold dispatch
+            # cannot ping this always-notify recipient a second time. The Andon
+            # send itself still uses the separate andon slot.
+            for hold_channel in (CHANNEL_IN_APP, CHANNEL_EMAIL, CHANNEL_SMS, CHANNEL_DIGEST):
+                await _dedup_reserve(entry.event_key, related_type, related_id, user.id, hold_channel, "")
+
+        recipient_scope = "" if share_ordinary_hold_slot and user.id not in always_notify_ids else dedup_scope
+
         if CHANNEL_IN_APP in channels and not suppress_push:
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_IN_APP, dedup_scope):
+            if await _dedup_reserve(
+                entry.event_key, related_type, related_id, user.id, CHANNEL_IN_APP, recipient_scope
+            ):
                 notification = Notification(
                     company_id=company_id,
                     user_id=user.id,
@@ -788,7 +832,7 @@ async def _fan_out(
             # The dedup reservation stays OUTSIDE the deliverability branch on purpose: it
             # must be taken whether or not anything is enqueued, or a retry of this same
             # fan-out would write a second log row for the same recipient/channel.
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_EMAIL, dedup_scope):
+            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_EMAIL, recipient_scope):
                 log = NotificationLog(
                     company_id=company_id,
                     user_id=user.id,
@@ -831,7 +875,7 @@ async def _fan_out(
         # ``allow_sms_egress`` kill switch is enforced fail-closed inside sms_service,
         # so nothing leaves the boundary even if this leg enqueues.
         if CHANNEL_SMS in channels and entry.sms_eligible and not suppress_push and getattr(user, "phone", None):
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_SMS, dedup_scope):
+            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_SMS, recipient_scope):
                 await _dispatch_sms(
                     db,
                     entry=entry,
@@ -846,7 +890,9 @@ async def _fan_out(
                 )
 
         if CHANNEL_DIGEST in channels:
-            if await _dedup_reserve(entry.event_key, related_type, related_id, user.id, CHANNEL_DIGEST, dedup_scope):
+            if await _dedup_reserve(
+                entry.event_key, related_type, related_id, user.id, CHANNEL_DIGEST, recipient_scope
+            ):
                 db.add(
                     DigestQueue(
                         company_id=company_id,
@@ -1032,6 +1078,10 @@ async def dispatch_for_event(db: Session, event) -> int:
         always_notify_ids=always_ids,
         dedup_scope="andon" if event_needs_always_notify(entry.event_key, event.event_payload) else "",
         skip_prior_blocker_audience=bool((event.event_payload or {}).get("upgraded_from_hold")),
+        skip_already_notified_blocker=(
+            entry.event_key == "wo.blocker_created" and not bool((event.event_payload or {}).get("andon"))
+        ),
+        share_ordinary_hold_slot=bool((event.event_payload or {}).get("upgraded_from_hold")),
     )
 
 

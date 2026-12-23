@@ -18,7 +18,8 @@ Way, and Resolve stay on the office Live Andon board (`/andon`) and Floor Except
 Each raise and each SLA escalation also pings the Admin Settings Andon always-notify
 list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`). Flagging an existing
 ordinary hold starts the Andon SLA at the flag, pings the always-notify list, and
-does not send the original hold audience a second identical blocker-created alert.
+does not send the original hold audience both the hold alert and the Andon alert,
+whichever of those two events dispatches first.
 An ordinary Hold is not an Andon call: it does not take the Andon SLA and does
 not extra-ping that list.
 

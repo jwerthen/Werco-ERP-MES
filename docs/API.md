@@ -3396,10 +3396,11 @@ company-scoped.
 > escalation also notifies the always-notify list, in addition to that event's normal
 > recipients and de-duplicated by user id. Flagging an ordinary hold emits
 > `andon: true` and `upgraded_from_hold: true`: the always-notify list is pinged,
-> and supervisors, managers, and material departments who already received the
-> original hold's `wo.blocker_created` alert are not sent a second identical one.
-> Always-notify uses a separate Redis dedup slot from the ordinary hold, and a
-> second dispatch of the same Andon event does not ping that list again. For the
+> and supervisors, managers, and material departments are not sent both the
+> original hold alert and the Andon alert, whichever of those two events
+> dispatches first. Always-notify uses a separate Redis dedup slot from the
+> ordinary hold, and a second dispatch of the same Andon event does not ping
+> that list again. For the
 > Werco company the shipped default is
 > Jon Werthen Jr., resolved by active-user lookup of `jmw@wercomfg.com` (never a numeric
 > id). Administrators edit the list at `PUT /admin/settings/andon-always-notify`.

@@ -273,6 +273,54 @@ def test_second_andon_dispatch_does_not_reping_junior(db_session, test_company, 
     )
 
 
+def test_flag_dispatch_before_hold_does_not_double_notify_original_audience(db_session, test_company, monkeypatch):
+    _reserve_once(monkeypatch)
+    junior = _user(db_session, "jmw@wercomfg.com", role=UserRole.MANAGER)
+    supervisor = _user(db_session, "lead@example.test", role=UserRole.SUPERVISOR)
+    actor = _user(db_session, "op@example.test", role=UserRole.OPERATOR)
+    flagged = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_created",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=23,
+        user_id=actor.id,
+        severity="high",
+        event_payload={
+            "andon": True,
+            "upgraded_from_hold": True,
+            "title": "Material missing",
+            "category": "material_missing",
+        },
+    )
+    hold = OperationalEvent(
+        company_id=test_company.id,
+        event_type="work_order_blocker_created",
+        source_module="shop_floor",
+        entity_type="work_order_blocker",
+        entity_id=23,
+        user_id=actor.id,
+        severity="high",
+        event_payload={"title": "Material missing", "category": "material_missing"},
+    )
+    asyncio.run(dispatch_for_event(db_session, flagged))
+    db_session.flush()
+    asyncio.run(dispatch_for_event(db_session, hold))
+    db_session.flush()
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == supervisor.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 1
+    )
+    assert (
+        db_session.query(Notification)
+        .filter(Notification.user_id == junior.id, Notification.event_key == "wo.blocker_created")
+        .count()
+        == 1
+    )
+
+
 def test_flagging_hold_notifies_always_notify_without_second_hold_alert(db_session, test_company, monkeypatch):
     _patch_dispatch(monkeypatch)
     junior = _user(db_session, "jmw@wercomfg.com", role=UserRole.OPERATOR)
