@@ -501,7 +501,7 @@ def apply_production_completion_side_effects(
     )
 
 
-def hold_operation_command(db, current_user, company_id, operation_id, hold_data, audit):
+def hold_operation_command(db, current_user, company_id, operation_id, hold_data, audit, andon: bool = False):
     """Apply the existing hold, closing the operation crew, without commit or realtime I/O."""
     operation = (
         db.query(WorkOrderOperation)
@@ -596,6 +596,7 @@ def hold_operation_command(db, current_user, company_id, operation_id, hold_data
                 ),
                 source=hold_source,
                 audit=audit,
+                andon=andon,
             )
         else:
             OperationalEventService(db).emit_best_effort(

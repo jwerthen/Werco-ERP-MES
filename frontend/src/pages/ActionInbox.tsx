@@ -31,6 +31,7 @@ import { AIRecommendation, recommendationAcceptMode } from '../types/aiLearning'
 import type { SetupHealthResponse } from '../types/setup';
 import { formatCentralDateTime, toDate } from '../utils/centralTime';
 import { useToast } from '../components/ui/Toast';
+import { AndonBoard } from './AndonBoard';
 import { apiErrorDetail, apiErrorStatus } from '../utils/apiError';
 
 type Severity = 'high' | 'medium' | 'low' | 'info';
@@ -814,6 +815,7 @@ export default function ActionInbox() {
         }
       />
 
+      <AndonBoard embedded />
       <OperationalQueue scope={userScope} />
       <h2 className="text-lg font-semibold text-fd-ink">Recommendations and setup</h2>
 

@@ -39,6 +39,12 @@ export interface WorkOrderBlocker {
   work_order_number?: string | null;
   operation_name?: string | null;
   material_part_number?: string | null;
+  escalation_tier?: number;
+  last_escalated_at?: string | null;
+  responded_at?: string | null;
+  responded_by?: number | null;
+  raised_via?: string | null;
+  sla_minutes?: number | null;
 }
 
 /**

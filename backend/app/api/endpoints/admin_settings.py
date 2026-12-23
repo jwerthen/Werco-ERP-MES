@@ -30,6 +30,8 @@ from app.schemas.master_data_guardrails import (
     LaserThicknessRouteResponse,
     LaserThicknessRouteUpdate,
 )
+from app.services.andon_always_notify import save_always_notify
+from app.services.andon_always_notify import settings_payload as andon_always_notify_payload
 from app.services.audit_service import AuditService
 from app.services.laser_thickness_routing import ranges_overlap
 from app.services.notification_email_recipients import (
@@ -115,7 +117,9 @@ def get_email_recipients(
     current_user: User = Depends(admin_only),
     company_id: int = Depends(get_current_company_id),
 ):
-    return email_settings_response(db, company_id)
+    payload = email_settings_response(db, company_id)
+    payload["andon_always_notify"] = andon_always_notify_payload(db, company_id)
+    return payload
 
 
 @router.put("/email-recipients/{event_key}", response_model=EmailRecipientsResponse)
@@ -204,7 +208,52 @@ def update_email_recipients(
             extra_data={"event_key": event_key},
         )
     db.commit()
-    return email_settings_response(db, company_id)
+    payload = email_settings_response(db, company_id)
+    payload["andon_always_notify"] = andon_always_notify_payload(db, company_id)
+    return payload
+
+
+@router.put("/andon-always-notify", response_model=EmailRecipientsResponse)
+def update_andon_always_notify(
+    data: EmailRecipientsUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(admin_only),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Replace the Andon always-notify list. ``user_ids: null`` restores the shipped default."""
+    previous = andon_always_notify_payload(db, company_id)
+    db.query(Company).filter(Company.id == company_id).with_for_update().one()
+    try:
+        current = save_always_notify(db, company_id, data.user_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if (previous["user_ids"], previous["is_custom"]) != (current["user_ids"], current["is_custom"]):
+        log_change(
+            db,
+            "andon_always_notify",
+            None,
+            "Andon always notify",
+            "update",
+            current_user,
+            "user_ids",
+            previous["user_ids"],
+            current["user_ids"],
+            get_client_ip(request),
+        )
+        audit.log_update(
+            "andon_always_notify",
+            None,
+            "andon.always_notify",
+            old_values={"user_ids": previous["user_ids"], "uses_default": not previous["is_custom"]},
+            new_values={"user_ids": current["user_ids"], "uses_default": not current["is_custom"]},
+            description="Updated Andon always-notify recipients",
+        )
+    db.commit()
+    payload = email_settings_response(db, company_id)
+    payload["andon_always_notify"] = andon_always_notify_payload(db, company_id)
+    return payload
 
 
 # ============ WORK CENTER RATES ============

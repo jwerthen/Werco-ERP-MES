@@ -114,12 +114,14 @@ beforeEach(() => {
 });
 
 describe('OperatorKiosk — Suggest', () => {
-  it('sits beside HOLD on the running job', async () => {
+  it('sits on the running job with HOLD and Andon', async () => {
     renderKiosk();
     const hero = await screen.findByRole('region', { name: /active job/i });
     const hold = await within(hero).findByRole('button', { name: /^hold$/i });
+    const andon = within(hero).getByRole('button', { name: /^andon$/i });
     const suggest = within(hero).getByRole('button', { name: /^suggest$/i });
-    expect(hold.nextElementSibling).toBe(suggest);
+    expect(hold.nextElementSibling).toBe(andon);
+    expect(andon.nextElementSibling).toBe(suggest);
   });
 
   it('posts the words against the running operation and touches nothing about production', async () => {

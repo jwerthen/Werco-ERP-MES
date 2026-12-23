@@ -35,6 +35,7 @@ import KioskBlockerStillOpenScreen from '../components/kiosk/KioskBlockerStillOp
 import KioskCorrectionScreen from '../components/kiosk/KioskCorrectionScreen';
 import KioskReportModal from '../components/kiosk/KioskReportModal';
 import KioskHoldModal from '../components/kiosk/KioskHoldModal';
+import KioskAndonModal, { type AndonButton } from '../components/kiosk/KioskAndonModal';
 import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
 import KioskMySuggestionsList, { RESPONSE_WITHHELD_DESK } from '../components/kiosk/KioskMySuggestionsList';
 import { useMySuggestions } from '../hooks/useMySuggestions';
@@ -122,6 +123,7 @@ type KioskView =
   // (owner ruling 1): both ride the clock-out; only `finish` then closes the operation.
   | { name: 'complete'; job: ActiveJob; mode: KioskCompleteMode }
   | { name: 'hold'; job: ActiveJob }
+  | { name: 'andon'; job: ActiveJob }
   // SUGGEST (Unit Change Log PR 5a): a floor suggestion to engineering on the running
   // job. Production keeps running — no status flip, no clock-out. Non-optimistic: the
   // overlay stays up with the server's refusal until the operator cancels.
@@ -1225,6 +1227,29 @@ export default function OperatorKiosk() {
     [refresh, showToast]
   );
 
+  const handleAndon = useCallback(
+    async (job: ActiveJob, button: AndonButton) => {
+      if (!job.operation_id) return;
+      setBusy(true);
+      try {
+        await api.raiseAndonCall({
+          operation_id: job.operation_id,
+          button,
+          raised_via: 'kiosk',
+          source: KIOSK_SOURCE,
+        });
+        showToast('info', 'Andon call raised');
+        setView({ name: 'queue' });
+        await refresh();
+      } catch (err) {
+        showToast('error', kioskErrorMessage(err, 'Could not raise Andon. Try again.'));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh, showToast]
+  );
+
   /**
    * SUGGEST — a floor suggestion on the running job (Unit Change Log PR 5a).
    *
@@ -2109,6 +2134,16 @@ export default function OperatorKiosk() {
                           </button>
                           <button
                             type="button"
+                            data-testid="kiosk-andon"
+                            disabled={mutationsBlocked}
+                            aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                            onClick={() => setView({ name: 'andon', job: activeJob })}
+                            className="h-[50px] flex-1 rounded-[4px] border border-red-500 bg-red-600/25 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-red-200 transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
+                          >
+                            Andon
+                          </button>
+                          <button
+                            type="button"
                             data-testid="kiosk-active-suggest"
                             disabled={mutationsBlocked}
                             aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
@@ -2489,6 +2524,18 @@ export default function OperatorKiosk() {
           offlineHintId={OFFLINE_HINT_ID}
           onCancel={() => setView({ name: 'queue' })}
           onConfirm={(category, note) => void handleHold(view.job, category, note)}
+        />
+      )}
+
+      {view.name === 'andon' && (
+        <KioskAndonModal
+          workOrderNumber={view.job.work_order_number || '—'}
+          operationNumber={view.job.operation_number ?? null}
+          busy={busy || mutationsBlocked}
+          online={online}
+          offlineHintId={OFFLINE_HINT_ID}
+          onCancel={() => setView({ name: 'queue' })}
+          onCall={(button) => void handleAndon(view.job, button)}
         />
       )}
 

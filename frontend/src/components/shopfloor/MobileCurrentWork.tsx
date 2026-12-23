@@ -18,6 +18,7 @@ interface Props {
   onNest: () => void;
   onInstructions: () => void;
   onHold: () => void;
+  onAndon: () => void;
   onSteps?: () => void;
   stepsTotal?: number;
   stepsRecorded?: number;
@@ -32,7 +33,7 @@ interface Props {
 
 /** The operator's own work is separate from the manager's ordered queue. */
 export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, onReport, onAddOne, oneTapLane, onDrawing,
-  onNest, onInstructions, onHold, onSteps, stepsTotal, stepsRecorded, onCheckOut, onComplete, disabled, operationAvailable, elapsed, operationStatus }: Props) {
+  onNest, onInstructions, onHold, onAndon, onSteps, stepsTotal, stepsRecorded, onCheckOut, onComplete, disabled, operationAvailable, elapsed, operationStatus }: Props) {
   if (!selected) {
     return (
       <section className="card space-y-4 text-center" aria-label="My current work" data-tour="sf-operations">
@@ -114,10 +115,11 @@ export default function MobileCurrentWork({ jobs, selected, onSelect, onQueue, o
       </div>
       <div className="fixed inset-x-0 bottom-0 z-40 border-t border-fd-line bg-fd-panel p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-md" aria-label="Current job actions">
         <p className="mb-2 truncate text-xs text-slate-300">{selected.work_order_number} · {formatOperationLabel(selected.operation_number)} — {selected.operation_name}</p>
-        <div className="grid grid-cols-4 gap-2">
+        <div className="grid grid-cols-5 gap-2">
           <button type="button" onClick={onReport} disabled={!operationAvailable} className="btn-primary min-h-12 px-1 text-xs disabled:opacity-50">Report quantity</button>
           <button type="button" onClick={onDrawing} disabled={!operationAvailable} className="btn-secondary min-h-12 px-1 text-xs disabled:opacity-50">Drawing</button>
           <button type="button" data-tour="sf-hold" onClick={onHold} disabled={disabled || !operationAvailable} className="btn-secondary min-h-12 px-1 text-xs disabled:opacity-50">Hold</button>
+          <button type="button" data-testid="shop-floor-andon" onClick={onAndon} disabled={disabled || !operationAvailable} className="min-h-12 rounded border border-red-500 bg-red-600/25 px-1 text-xs font-bold uppercase text-red-200 disabled:opacity-50">Andon</button>
           <button type="button" onClick={onCheckOut} disabled={disabled} className="btn-secondary min-h-12 px-1 text-xs disabled:opacity-50">Check Out</button>
         </div>
       </div>

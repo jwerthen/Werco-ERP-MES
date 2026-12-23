@@ -785,6 +785,13 @@ class Settings(BaseSettings):
     # handler logs a WARNING that the shop has outgrown read-path reconcile.
     SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT: int = 250
 
+    # Andon SLA windows (Lean Phase 2a). Minutes; per-severity multipliers live
+    # in services/andon_sla.py. Lead default 1.5 min covers the 60-90 s glossary
+    # benchmark; supervisor 5 min; manager 15 min.
+    ANDON_SLA_LEAD_MINUTES: float = 1.5
+    ANDON_SLA_SUPERVISOR_MINUTES: float = 5.0
+    ANDON_SLA_MANAGER_MINUTES: float = 15.0
+
     # Realtime WebSocket pushes (``app.core.realtime.safe_broadcast``). OFF by default:
     # ships dark, armed by setting it true on the deploy. When false, no write schedules a
     # push, and the listening screens refresh only on their own timers (Dashboard / Work

@@ -71,9 +71,17 @@ class EmailRecipientEvent(BaseModel):
     reaches_nobody: bool = False
 
 
+class AndonAlwaysNotifySettings(BaseModel):
+    user_ids: List[int]
+    is_custom: bool
+    missing_default_emails: List[str]
+    default_emails: List[str]
+
+
 class EmailRecipientsResponse(BaseModel):
     events: List[EmailRecipientEvent]
     users: List[EmailRecipientUser]
+    andon_always_notify: Optional[AndonAlwaysNotifySettings] = None
 
 
 # ============ AUDIT LOG ============

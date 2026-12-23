@@ -12,6 +12,10 @@ export default function EmailRecipientsTab() {
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [andonDraft, setAndonDraft] = useState<number[] | null>(null);
+  const [andonSearch, setAndonSearch] = useState('');
+  const [andonSaving, setAndonSaving] = useState(false);
+  const [andonError, setAndonError] = useState('');
 
   const load = useCallback(async () => {
     setLoadError(false);
@@ -244,9 +248,137 @@ export default function EmailRecipientsTab() {
           {dirty && <span className="text-sm text-amber-700">Unsaved changes for this email type</span>}
         </div>
       </div>
+      {data.andon_always_notify && (
+        <AndonAlwaysNotifyEditor
+          users={data.users}
+          settings={data.andon_always_notify}
+          draft={andonDraft}
+          search={andonSearch}
+          saving={andonSaving}
+          error={andonError}
+          onSearch={setAndonSearch}
+          onDraft={setAndonDraft}
+          onSave={async ids => {
+            setAndonSaving(true);
+            setAndonError('');
+            try {
+              const next = await api.updateAndonAlwaysNotify(ids);
+              setData(next);
+              setAndonDraft(null);
+              showToast('success', ids === null ? 'Default Andon always-notify list restored.' : 'Andon always-notify list saved.');
+            } catch {
+              setAndonError('Could not save the Andon always-notify list. Your selections are still here; please try again.');
+            } finally {
+              setAndonSaving(false);
+            }
+          }}
+        />
+      )}
       <p className="text-xs text-surface-500">
         Account security emails and manually sent documents use their own recipients.
       </p>
     </section>
+  );
+}
+
+function AndonAlwaysNotifyEditor({
+  users,
+  settings,
+  draft,
+  search,
+  saving,
+  error,
+  onSearch,
+  onDraft,
+  onSave,
+}: {
+  users: EmailRecipientsSettings['users'];
+  settings: NonNullable<EmailRecipientsSettings['andon_always_notify']>;
+  draft: number[] | null;
+  search: string;
+  saving: boolean;
+  error: string;
+  onSearch: (value: string) => void;
+  onDraft: (ids: number[] | null) => void;
+  onSave: (ids: number[] | null) => Promise<void>;
+}) {
+  const selected = draft ?? settings.user_ids;
+  const dirty = draft !== null;
+  const query = search.trim().toLowerCase();
+  const visibleUsers = users.filter(
+    user => (user.is_active || selected.includes(user.id)) && `${user.name} ${user.email}`.toLowerCase().includes(query)
+  );
+  const selectedNames = selected.map(id => users.find(user => user.id === id)?.name ?? `Unavailable user #${id}`);
+  const toggle = (id: number, checked: boolean) => {
+    onDraft(checked ? [...selected, id] : selected.filter(value => value !== id));
+  };
+
+  return (
+    <div className="rounded-lg border border-surface-200 p-4 space-y-4" data-testid="andon-always-notify">
+      <div>
+        <h3 className="font-semibold text-surface-900">Andon always notify</h3>
+        <p className="text-sm text-surface-500 mt-1">
+          These people are pinged on every Andon call and every SLA escalation, in addition to that tier’s normal
+          recipients. The Werco default is Jon Werthen Jr., matched by email.
+        </p>
+      </div>
+      {settings.missing_default_emails.length > 0 && !settings.is_custom && (
+        <p role="status" className="text-sm text-amber-700">
+          These default addresses have no active user account in this company:{' '}
+          {settings.missing_default_emails.join(', ')}.
+        </p>
+      )}
+      <p className="text-sm text-surface-700" aria-live="polite">
+        {selected.length ? `${selected.length} selected: ${selectedNames.join(', ')}` : 'Nobody selected. Saving this list turns off the extra Andon ping.'}
+      </p>
+      <label className="block">
+        <span className="block text-sm font-medium text-surface-700 mb-1">Find a person</span>
+        <input
+          type="search"
+          className="input w-full max-w-xl"
+          placeholder="Search by name or email"
+          value={search}
+          onChange={e => onSearch(e.target.value)}
+        />
+      </label>
+      <fieldset disabled={saving} className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-96 overflow-y-auto">
+        <legend className="sr-only">Andon always-notify recipients</legend>
+        {visibleUsers.map(user => {
+          const checked = selected.includes(user.id);
+          const unavailable = !user.is_active || !user.email_deliverable;
+          return (
+            <label key={user.id} className="flex items-start gap-3 rounded-lg border border-surface-200 p-3">
+              <input
+                type="checkbox"
+                className="checkbox mt-1"
+                checked={checked}
+                disabled={unavailable && !checked}
+                aria-label={`Andon always notify ${user.name} (${user.email})`}
+                onChange={e => toggle(user.id, e.target.checked)}
+              />
+              <span className="min-w-0 text-sm">
+                <span className="block font-medium text-surface-800">{user.name}</span>
+                <span className="block text-surface-500 break-all">{user.email}</span>
+              </span>
+            </label>
+          );
+        })}
+      </fieldset>
+      {error && (
+        <p role="alert" className="text-sm text-red-600">
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-3 border-t border-surface-200 pt-4">
+        <button className="btn-primary" disabled={saving || !dirty} onClick={() => void onSave(selected)}>
+          {saving ? 'Saving…' : 'Save Andon always notify'}
+        </button>
+        {settings.is_custom && (
+          <button className="btn-secondary" disabled={saving} onClick={() => void onSave(null)}>
+            Restore default Andon always notify
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

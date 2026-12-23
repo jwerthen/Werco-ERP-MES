@@ -33,8 +33,8 @@ Railway project, this document says so and tells you how to get it — it never 
    enable `all`, MRP, or a retired quote-nesting relay.
 3. Verify the exact active release and fresh generic heartbeat, matching API/worker
    Redis target, and startup logs showing only `cron:check_hank_watches_job` selected
-   with **17 of 18 cron jobs suppressed** in the current release (16 of 18 once
-   `check_maintenance_due_job` is added; 18 crons since the three Labor AI crons of 2026-12-05; see the PM due-alert procedure below). The schedule runs every five minutes and
+   with **18 of 19 cron jobs suppressed** in the current release (17 of 19 once
+   `check_maintenance_due_job` is added; 19 crons since the Andon SLA cron; 18 since the three Labor AI crons of 2026-12-05; see the PM due-alert procedure below). The schedule runs every five minutes and
    processes at most 100 due watches per pass; a heartbeat is not evidence of a
    successful watch check.
 4. Create an explicit personal follow-up through Hank. Verify its last-check time
@@ -88,7 +88,7 @@ pick up a new cron**, so the owner must add it or it never fires.
    - `none` → no cron runs at all; set `check_maintenance_due_job` only if that is intended;
    - unset, `all`, or a `-` exclusion value → nothing to do: the job is already armed.
 4. **Verify the startup log** lists `ARQ worker cron:   cron:check_maintenance_due_job -> next run …`
-   and, for the two-job allowlist, `16 of 18 cron jobs SUPPRESSED`.
+   and, for the two-job allowlist, `17 of 19 cron jobs SUPPRESSED`.
 5. **After the first 06:15 run** (shop time), the log reads `Checked preventive maintenance: N overdue and M
    due alert(s) across K company(ies)`, and a Maintenance-department user or an Admin sees the
    alerts in the bell, each opening the Maintenance page's Schedules or Work Orders tab.
@@ -703,7 +703,7 @@ easy to miss.
 | `DATABASE_URL` + the `SUPABASE_*` / `POSTGRES_*` set | Every job opens its own DB session. |
 | `SECRET_KEY`, `REFRESH_TOKEN_SECRET_KEY` | Config validation requires them. |
 | `ENVIRONMENT=production` | Arms the fail-fast Redis guard. |
-| ★ **`WORKER_CRON_JOBS=none`** | **Set this now.** Without it, all 18 crons are live the moment the container boots. |
+| ★ **`WORKER_CRON_JOBS=none`** | **Set this now.** Without it, all 19 crons are live the moment the container boots. |
 | ★ `SENTRY_DSN` | Otherwise a crashing cron is a log line nobody reads. Events are tagged `component=worker`. |
 | ★ `FRONTEND_BASE_URL` | Every notification email builds its deep link from it. |
 | `SMTP_*` | Email delivery. |
@@ -733,7 +733,7 @@ Watch the deploy log. **You are looking for exactly this shape:**
 ```
 ARQ worker starting up (environment=production, release=<sha>)
 ARQ worker Redis: redis://<host>:6379/0 [source=REDIS_URL, auth=password] | queue=arq:queue
-ARQ worker cron: 18 of 18 cron jobs SUPPRESSED by WORKER_CRON_JOBS='none': cron:aggregate_ai_learning_job, …
+ARQ worker cron: 19 of 19 cron jobs SUPPRESSED by WORKER_CRON_JOBS='none': cron:aggregate_ai_learning_job, …
 ARQ worker cron: none armed; draining enqueue-driven jobs only
 ARQ worker ready (27 job functions registered)
 ```
@@ -743,7 +743,7 @@ ARQ worker ready (27 job functions registered)
 | The Redis host **matches** what the API reports | **Correct.** This is the whole point of the line. |
 | The Redis host **differs** from the API's | **STOP.** Two different Redis instances — the exact silent failure this cutover exists to prevent. |
 | `RedisConfigurationError … Refusing to start` and a crash loop | `REDIS_URL` is missing or wrong on the worker. Fix and redeploy. Working as designed. |
-| Fewer than `18 of 18 … SUPPRESSED` | `WORKER_CRON_JOBS` is not `none`. **STOP** and set it before crons fire. |
+| Fewer than `19 of 19 … SUPPRESSED` | `WORKER_CRON_JOBS` is not `none`. **STOP** and set it before crons fire. |
 | A uvicorn banner / `Application startup complete` | You are running the API image. **STOP** — this is the second-API-replica trap. |
 | Nothing after "starting up" | The process died before `startup`. Check Sentry (`component:worker`). |
 
@@ -864,7 +864,7 @@ WORKER_CRON_JOBS=all,-run_mrp_review_job
 Redeploy, then confirm on the startup log — this line is the receipt:
 
 ```
-ARQ worker cron: 1 of 18 cron jobs SUPPRESSED by WORKER_CRON_JOBS='all,-run_mrp_review_job': cron:run_mrp_review_job
+ARQ worker cron: 1 of 19 cron jobs SUPPRESSED by WORKER_CRON_JOBS='all,-run_mrp_review_job': cron:run_mrp_review_job
 ARQ worker cron: 14 job(s) armed, times in America/Chicago
 ```
 
@@ -872,8 +872,8 @@ ARQ worker cron: 14 job(s) armed, times in America/Chicago
 
 | What you see | Verdict |
 |---|---|
-| `1 of 18 … SUPPRESSED`, naming `cron:run_mrp_review_job` | **Correct.** |
-| `0 of 18` / no SUPPRESSED line at all | The variable did not take. The cron is still armed. **STOP.** |
+| `1 of 19 … SUPPRESSED`, naming `cron:run_mrp_review_job` | **Correct.** |
+| `0 of 19` / no SUPPRESSED line at all | The variable did not take. The cron is still armed. **STOP.** |
 | `ValueError: WORKER_CRON_JOBS names unknown cron job(s): -…` and a crash loop | Typo in the excluded name. The refusal is working as designed — an exclusion that matches nothing would have left the job armed. **But while it crash-loops there is NO worker at all, not just that one cron off:** see below. Fix the spelling and redeploy. |
 | `ValueError: … uses all as a cron NAME …` and a crash loop | A stray comma, usually `all,` left behind after deleting the exclusion. Same blast radius as the row above. Delete the comma (or set the value to bare `all`). |
 | More than 1 suppressed | You excluded more than you meant to, or the variable still holds an older allowlist. |

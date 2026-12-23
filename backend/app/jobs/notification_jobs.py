@@ -8,7 +8,14 @@ from app.models.company import Company
 from app.models.operational_event import OperationalEvent
 from app.services import notification_links as links
 from app.services.notification_catalog import SOURCE_EVENT_TYPE_TO_KEY
-from app.services.notification_dispatch import dispatch_direct, dispatch_for_event
+from app.services.notification_dispatch import (
+    begin_dedup_tracking,
+    dispatch_direct,
+    dispatch_for_event,
+    end_dedup_tracking,
+    release_held_dedup_keys,
+    should_retry_blocker_dispatch,
+)
 from app.services.notification_service import get_notification_recipients
 
 logger = logging.getLogger(__name__)
@@ -58,10 +65,22 @@ async def dispatch_notification_task(event_id: int) -> dict:
         if event.notified_at is not None:
             return {"dispatched": False, "reason": "already_dispatched"}
 
-        created = await dispatch_for_event(db, event)
-        event.notified_at = datetime.utcnow()
-        db.commit()
-        return {"dispatched": True, "in_app_created": created, "event_id": event_id}
+        tokens = begin_dedup_tracking()
+        try:
+            created = await dispatch_for_event(db, event)
+            if should_retry_blocker_dispatch(db, event, created):
+                db.rollback()
+                await release_held_dedup_keys()
+                return {"dispatched": False, "reason": "blocker_dedup_retry", "event_id": event_id}
+            event.notified_at = datetime.utcnow()
+            db.commit()
+            return {"dispatched": True, "in_app_created": created, "event_id": event_id}
+        except Exception:
+            db.rollback()
+            await release_held_dedup_keys()
+            raise
+        finally:
+            end_dedup_tracking(tokens)
     except Exception:
         db.rollback()
         logger.exception("dispatch_notification_task failed for event %s", event_id)

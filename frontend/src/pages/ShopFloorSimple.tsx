@@ -39,6 +39,7 @@ import { Button, ConfirmDialog, EmptyState, ErrorState, Modal, SelectField, Skel
 import { PageHeader } from '../components/ui/PageHeader';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { HOLD_REASONS } from '../components/kiosk/kioskConstants';
+import KioskAndonModal, { type AndonButton } from '../components/kiosk/KioskAndonModal';
 import { KioskRunOrderChip } from '../components/kiosk/KioskQueueCard';
 import { clearHoldToast } from '../components/kiosk/heldOperations';
 import OperationHoldReason from '../components/shopfloor/OperationHoldReason';
@@ -373,6 +374,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
   // (category + optional note), mirroring the kiosk. The Hold button opens this
   // instead of holding immediately.
   const [holdModal, setHoldModal] = useState<Operation | null>(null);
+  const [andonModal, setAndonModal] = useState<Operation | null>(null);
   const [holdData, setHoldData] = useState<{ category: string; note: string }>({ category: '', note: '' });
   const [stepsView, setStepsView] = useState<{ operationId: number; jobLabel: string } | null>(null);
   const [ncrFiled, setNcrFiled] = useState<{ result: QualityHoldResult; jobLabel: string } | null>(null);
@@ -1792,6 +1794,27 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
     }
   };
 
+  const handleAndonCall = async (button: AndonButton) => {
+    if (!andonModal || actionLoading !== null || productionSave.mutationsBlocked) return;
+    const operationId = andonModal.id;
+    setActionLoading(operationId);
+    try {
+      await api.raiseAndonCall({
+        operation_id: operationId,
+        button,
+        raised_via: 'desktop',
+        source: 'desktop',
+      });
+      showToast('info', 'Andon call raised');
+      setAndonModal(null);
+      await loadOperations();
+    } catch (err: any) {
+      showToast('error', err.response?.data?.detail || 'Failed to raise Andon');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
   const handlePriorityChange = async (workOrderId: number, priorityRaw: string) => {
     const priority = parseInt(priorityRaw, 10);
     if (Number.isNaN(priority)) return;
@@ -2006,6 +2029,7 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
               onNest={() => { if (currentOperation) setDocumentView({ operationId: currentOperation.id, tab: 'nest' }); }}
               onInstructions={() => { if (currentOperation) void handleViewDetails(currentOperation); }}
               onHold={() => { if (currentOperation) openHoldModal(currentOperation); }}
+              onAndon={() => { if (currentOperation) setAndonModal(currentOperation); }}
               onSteps={() => { if (currentOperation) openProcessSteps(currentOperation); }}
               stepsTotal={currentOperation?.steps_total}
               stepsRecorded={currentOperation?.steps_recorded}
@@ -2955,6 +2979,17 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
                       <span className="ml-1.5">Hold</span>
                     </button>
                   )}
+                  {op.status === 'in_progress' && (
+                    <button
+                      onClick={() => setAndonModal(op)}
+                      disabled={actionLoading === op.id}
+                      data-testid={`shop-floor-andon-${op.id}`}
+                      className="text-sm py-2.5 px-3 w-full sm:w-auto rounded border border-red-500 bg-red-600/25 font-semibold uppercase text-red-200"
+                      title="Raise Andon"
+                    >
+                      Andon
+                    </button>
+                  )}
                   
                   {/* Clear Hold — ONE write (resumeOperation), never a clock-in.
                       This button used to be labelled "Check In" and ran resume +
@@ -3595,6 +3630,17 @@ function ShopFloorWorkspace({ user }: { user: User | null }) {
           </>
         )}
       </Modal>
+
+      {andonModal && (
+        <KioskAndonModal
+          workOrderNumber={andonModal.work_order_number || '—'}
+          operationNumber={andonModal.operation_number ?? null}
+          busy={actionLoading === andonModal.id}
+          online={!productionSave.mutationsBlocked}
+          onCancel={() => setAndonModal(null)}
+          onCall={(button) => void handleAndonCall(button)}
+        />
+      )}
 
       {/* Operation Details Modal */}
       <Modal
