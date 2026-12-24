@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 from fastapi import status
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -33,6 +34,8 @@ from app.models.time_entry import TimeEntry, TimeEntryType
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
 from app.models.work_order import OperationStatus, WorkOrder, WorkOrderOperation, WorkOrderStatus
+from app.services.audit_service import AuditService
+from app.services.completion_cost_service import apply_completion_cost_rollup
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
@@ -1085,3 +1088,75 @@ def test_get_cost_analysis_computes_labor_flag_on(client, db_session, monkeypatc
     # labor = 4 hr x $100, overhead = 4 hr x $20 (computed only because the flag is ON).
     assert breakdown["labor_cost"] == pytest.approx(400.0)
     assert breakdown["overhead_cost"] == pytest.approx(80.0)
+
+
+def _flag_read_that_fails_the_query():
+    """Raise after a failed SQL statement, the shape that aborts a Postgres transaction."""
+
+    def _boom(company_id, db=None):
+        session = db
+        if session is None:
+            raise RuntimeError("flag read requires a session")
+        session.execute(text("SELECT * FROM definitely_missing_feature_flag_table"))
+        return True
+
+    return _boom
+
+
+def test_flag_read_failure_does_not_escape_completion_cost_rollup(db_session, monkeypatch):
+    """A labor-cost flag-read error must not escape apply_completion_cost_rollup."""
+    admin = make_user(db_session)
+    part = make_part(db_session)
+    wo = make_wo(db_session, part, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=5)
+    db_session.commit()
+
+    monkeypatch.setattr(
+        "app.services.completion_cost_service.is_labor_cost_rollup_enabled",
+        _flag_read_that_fails_the_query(),
+    )
+    nested = {"n": 0}
+    real_begin_nested = db_session.begin_nested
+
+    def _counting_begin_nested():
+        nested["n"] += 1
+        return real_begin_nested()
+
+    monkeypatch.setattr(db_session, "begin_nested", _counting_begin_nested)
+    result = apply_completion_cost_rollup(
+        db_session,
+        wo,
+        company_id=COMPANY_A,
+        user_id=admin.id,
+        audit=AuditService(db_session, admin),
+    )
+    assert result is None
+    assert nested["n"] >= 1
+    # The caller's session must still accept a later statement (savepoint rolled back).
+    assert db_session.execute(text("SELECT 1")).scalar() == 1
+    db_session.commit()
+
+
+def test_flag_read_failure_does_not_fail_operation_complete(client, db_session, monkeypatch):
+    """Office complete still succeeds when the per-company labor-cost flag read fails."""
+    _enable_rollup(monkeypatch)
+    admin = make_user(db_session)
+    part = make_part(db_session)
+    wc = make_work_center(db_session, hourly_rate=100.0)
+    wo = make_wo(db_session, part, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=5)
+    op = make_op(db_session, wo, wc, sequence=10, status_=OperationStatus.IN_PROGRESS)
+    make_closed_entry(db_session, admin, wo, op, duration_hours=4.0)
+    db_session.commit()
+
+    boom = _flag_read_that_fails_the_query()
+    monkeypatch.setattr("app.api.endpoints.work_orders.is_labor_cost_rollup_enabled", boom)
+    monkeypatch.setattr("app.services.completion_cost_service.is_labor_cost_rollup_enabled", boom)
+
+    resp = client.post(
+        f"/api/v1/work-orders/operations/{op.id}/complete?quantity_complete=5&quantity_override_reason=desk+count",
+        headers=headers_for(admin),
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+
+    db_session.expire_all()
+    wo = db_session.get(WorkOrder, wo.id)
+    assert wo.status == WorkOrderStatus.COMPLETE

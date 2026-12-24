@@ -475,7 +475,9 @@ def _apply_reconcile_cost_rollup(
     if not completed_wo_ids:
         return
     try:
-        rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
+        # Savepoint: a flag-table error must not abort the read transaction.
+        with db.begin_nested():
+            rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
         audit = AuditService(db, current_user)
         for work_order in work_orders:
             if work_order.id in completed_wo_ids:
@@ -5613,8 +5615,17 @@ def complete_operation(
     ]
     # COST-3 (Batch 7, OPT-IN): accumulate each just-closed entry's duration into
     # operation setup/run hours and work_order.actual_hours -- summed across ALL operators.
-    if is_labor_cost_rollup_enabled(company_id, db=db):
-        rollup_labor_hours_for_closed_entries(work_order, operation, open_entries)
+    # A flag-read failure must not fail the completion; the savepoint keeps the session usable.
+    try:
+        with db.begin_nested():
+            rollup_hours = is_labor_cost_rollup_enabled(company_id, db=db)
+        if rollup_hours:
+            rollup_labor_hours_for_closed_entries(work_order, operation, open_entries)
+    except Exception:
+        logger.exception(
+            "labor-cost flag read failed on shop-floor complete of WO %s; completion is unaffected",
+            work_order.id,
+        )
 
     # The flush mirrors the clock-out twin: the tied-material consumption below issues
     # SELECTs while the version-mapped WorkOrder / WorkOrderOperation rows are dirty, and

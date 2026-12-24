@@ -26,6 +26,7 @@ from typing import Callable
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import app.api.endpoints.shop_floor as sf_module
@@ -751,3 +752,39 @@ def test_a_failed_operation_inspected_emit_is_reported_and_the_sign_off_still_co
     db_session.rollback()
     db_session.expire_all()
     assert db_session.get(WorkOrderOperation, op.id).inspection_complete is True
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("router_name", ["shop_floor", "work_orders"])
+def test_reconcile_flag_read_failure_leaves_session_usable(
+    router_name: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A flag-table error on the cost_rollup leg must not poison the request session."""
+    module = ROUTER_MODULES[router_name]
+    admin = make_user(db_session)
+
+    def _boom(company_id, db=None):
+        db.execute(text("SELECT * FROM definitely_missing_feature_flag_table"))
+        return True
+
+    monkeypatch.setattr(module, "is_labor_cost_rollup_enabled", _boom)
+    nested = {"n": 0}
+    real_begin_nested = db_session.begin_nested
+
+    def _counting_begin_nested():
+        nested["n"] += 1
+        return real_begin_nested()
+
+    monkeypatch.setattr(db_session, "begin_nested", _counting_begin_nested)
+    module._apply_reconcile_cost_rollup(
+        db_session,
+        COMPANY_A,
+        admin,
+        [SimpleNamespace(id=WORK_ORDER_ID)],
+        _transitions(),
+    )
+    assert nested["n"] >= 1
+    assert db_session.execute(text("SELECT 1")).scalar() == 1
+    db_session.commit()

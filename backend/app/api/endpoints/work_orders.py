@@ -624,7 +624,9 @@ def _apply_reconcile_cost_rollup(
     if not completed_wo_ids:
         return
     try:
-        rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
+        # Savepoint: a flag-table error must not abort the read transaction.
+        with db.begin_nested():
+            rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
         audit = AuditService(db, current_user)
         for work_order in work_orders:
             if work_order.id in completed_wo_ids:
@@ -9306,8 +9308,17 @@ def complete_operation(
         ]
         # COST-3 (Batch 7, OPT-IN): the just-closed entries' hours roll into the
         # operation and work order, summed across every operator.
-        if is_labor_cost_rollup_enabled(company_id, db=db):
-            rollup_labor_hours_for_closed_entries(work_order, operation, open_entries)
+        # A flag-read failure must not fail the completion; the savepoint keeps the session usable.
+        try:
+            with db.begin_nested():
+                rollup_hours = is_labor_cost_rollup_enabled(company_id, db=db)
+            if rollup_hours:
+                rollup_labor_hours_for_closed_entries(work_order, operation, open_entries)
+        except Exception:
+            logger.exception(
+                "labor-cost flag read failed on office complete of WO %s; completion is unaffected",
+                work_order.id,
+            )
 
     if is_fully_complete:
         scheduling_service = SchedulingService(db, company_id)

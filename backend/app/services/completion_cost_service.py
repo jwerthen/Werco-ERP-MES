@@ -346,13 +346,19 @@ def apply_completion_cost_rollup(
 
     Best-effort: the whole body is wrapped so a cost-side error can NEVER fail an
     otherwise-valid completion (the hour/cost figures are additive, not a correctness
-    gate on the status change). Returns the cost breakdown when it ran, else ``None``.
+    gate on the status change). The per-company flag read is inside that try, and
+    inside a savepoint, so a cache-miss query failure cannot escape or abort the
+    caller's completion transaction. Returns the cost breakdown when it ran, else
+    ``None``.
     """
-    if not is_labor_cost_rollup_enabled(company_id, db=db):
-        return None
     if work_order is None or work_order.id is None:
         return None
     try:
+        # Savepoint: a flag-table error must not poison the completion transaction.
+        with db.begin_nested():
+            rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
+        if not rollup_enabled:
+            return None
         old_hours = float(work_order.actual_hours or 0)
         old_cost = float(work_order.actual_cost or 0)
 
