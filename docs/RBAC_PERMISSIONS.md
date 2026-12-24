@@ -489,7 +489,7 @@ See [Continuous Improvement](CONTINUOUS_IMPROVEMENT.md) for the workflow.
 | View one laser nest's stored parts rows (`GET /laser-nests/{id}/parts`; pure read) | ✓ | ✓ | ✓ | | | | |
 | **Unmatched Nest Parts page** (`/laser-nests/unmatched-parts`) — nav entry + route, `work_orders:edit` | ✓ | ✓ | ✓ | | | | |
 | View nests with no assembly (`GET /laser-nests/no-assembly`; one row per laser nest work order that still has a live nest whose resolved `nest_units` is empty; pure read, migrations `155` / `156`) | ✓ | ✓ | ✓ | | | | |
-| Set or clear a laser nest work order's assembly tag (`POST /laser-nests/{id}/unit`; stamps every live nest on that job; required audit; no API token — see [Credential policy for judgment writes](#credential-policy-for-judgment-writes)) | ✓ | ✓ | ✓ | | | | |
+| Set, change, or clear a laser nest work order's assembly tag (`POST /laser-nests/{id}/unit`; stamps every live nest on that job; the work-order detail Assembly picker uses this verb; required audit; no API token — see [Credential policy for judgment writes](#credential-policy-for-judgment-writes)) | ✓ | ✓ | ✓ | | | | |
 | Link or unlink a standalone laser nest work order to a parent assembly (`POST /work-orders/{id}/link-parent`; required audit; no API token) | ✓ | ✓ | ✓ | | | | |
 | **Nests with no assembly page** (`/laser-nests/no-assembly`) — nav entry + route, `work_orders:edit` | ✓ | ✓ | ✓ | | | | |
 | Replace a laser nest on a work order (`POST /laser-nests/{id}/replace`; new PDF + reason; no API token — see [Credential policy for judgment writes](#credential-policy-for-judgment-writes)) | ✓ | ✓ | ✓ | | | | |

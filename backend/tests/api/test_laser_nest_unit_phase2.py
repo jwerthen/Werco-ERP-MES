@@ -572,6 +572,37 @@ def test_set_unit_tags_every_live_nest_on_the_laser_work_order(client, db_sessio
     assert tagged_ids == {row.id for row in siblings}
 
 
+def test_changing_the_assembly_retags_every_live_nest_on_the_laser_work_order(client, db_session: Session):
+    admin = make_user(db_session)
+    unit = Unit(db_session)
+    child, nest = _standalone_nest(client, db_session, admin)
+    tagged = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": unit.part.id},
+    )
+    assert tagged.status_code == status.HTTP_200_OK, tagged.text
+    changed = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": unit.decoy.id},
+    )
+    assert changed.status_code == status.HTTP_200_OK, changed.text
+    db_session.expire_all()
+    siblings = _live_nests_on_wo(db_session, child["id"])
+    assert {row.unit_part_id for row in siblings} == {unit.decoy.id}
+    package = (
+        db_session.query(LaserNestPackage)
+        .filter(LaserNestPackage.child_work_order_id == child["id"], LaserNestPackage.company_id == COMPANY_A)
+        .one()
+    )
+    assert package.unit_part_id == unit.decoy.id
+    detail = client.get(f"/api/v1/work-orders/{child['id']}", headers=headers_for(admin))
+    assert detail.json()["nest_units"][0]["part_id"] == unit.decoy.id
+    listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
+    assert child["id"] not in {row["work_order_id"] for row in listed.json()["items"]}
+
+
 def test_clear_unit_clears_every_live_nest_on_the_laser_work_order(client, db_session: Session):
     admin = make_user(db_session)
     unit = Unit(db_session)
