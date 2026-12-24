@@ -18,9 +18,12 @@ an HMAC-SHA256 envelope under `auth:user:{id}` / `auth:company:{id}`
 Password hashes, PIN hashes, and badge `employee_id` are never stored; a handler
 that reads one of those fields reloads it from the live row. Unsigned JSON, a
 bad MAC, an expired `exp`, a missing or non-integer Redis generation, or a
-generation that no longer matches `auth_cache_generations` is a miss. Role,
+generation that no longer matches `auth_cache_generations` is a miss. A
+payload whose signed `kind` is not the lookup subject (`user` vs `company`)
+is also a miss, so a user envelope copied onto `auth:company:{id}` cannot
+authorize a deactivated tenant. Role,
 active state, tenant, export and engineering grants, and the PIN-set stamp
-travel in the signed snapshot together with `iat`, `exp`, and that generation.
+travel in the signed snapshot together with `iat`, `exp`, `kind`, and that generation.
 The generation a hit must match lives in `auth_cache_generations`, so rewriting
 `auth:user:gen:{id}`, `auth:company:gen:{id}`, or `auth:epoch` cannot restore a
 pre-invalidation identity. Any ORM write to a user or company bumps that

@@ -25,13 +25,17 @@ from app.services.access_identity import resolve_access_identity
 from app.services.auth_user_cache import (
     cache_payload_is_safe,
     company_cache_key,
+    company_gen_key,
     company_is_active,
+    current_company_generation,
     current_user_generation,
     get_cached_user_snapshot,
     invalidate_user_auth_cache,
     load_user_for_auth,
     sign_cache_payload,
+    snapshot_company,
     snapshot_user,
+    store_company_snapshot,
     store_user_snapshot,
     user_cache_key,
     user_from_snapshot,
@@ -168,6 +172,7 @@ def test_snapshot_rebuilds_a_user_without_secrets():
     rebuilt = user_from_snapshot(
         {
             "id": 9,
+            "kind": "user",
             "company_id": 1,
             "email": "a@example.com",
             "first_name": "A",
@@ -815,3 +820,36 @@ def test_pending_invalidation_read_does_not_wait_for_reconnect(db_session, test_
     worker.join(timeout=2)
     reset_sync_redis_for_tests()
     monkeypatch.setattr(settings, "REDIS_URL", None)
+
+
+def test_user_envelope_copied_onto_company_key_cannot_reactivate_tenant(db_session, test_user, monkeypatch):
+    """A MAC-valid user envelope must not authorize a company lookup with the same id."""
+    fake = _use_fake_redis(monkeypatch)
+    company_id = int(test_user.company_id)
+    load_user_for_auth(db_session, test_user.id)
+    assert company_is_active(db_session, company_id) is True
+
+    user_payload = snapshot_user(test_user)
+    company = db_session.query(Company).filter(Company.id == company_id).one()
+    company.is_active = False
+    db_session.commit()
+    db_session.expunge_all()
+
+    user_payload["id"] = company_id
+    user_payload["is_active"] = True
+    company_gen = current_company_generation(company_id, db_session)
+    redis_gen = 0
+    fake.store[company_gen_key(company_id)] = str(redis_gen)
+    epoch = auth_user_cache.current_auth_epoch()
+    if epoch is None:
+        epoch = 0
+        fake.store["auth:epoch"] = "0"
+    stamped = auth_user_cache._stamp_freshness(
+        user_payload,
+        generation=int(company_gen),
+        epoch=int(epoch),
+        redis_generation=redis_gen,
+    )
+    fake.store[company_cache_key(company_id)] = sign_cache_payload(stamped)
+
+    assert company_is_active(db_session, company_id) is False

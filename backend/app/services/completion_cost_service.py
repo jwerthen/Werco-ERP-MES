@@ -35,6 +35,7 @@ from typing import Iterable, Optional
 
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.db.ledger_filter import work_order_ledger_filter
 from app.models.inventory import InventoryTransaction, TransactionType
@@ -353,6 +354,10 @@ def apply_completion_cost_rollup(
     """
     if work_order is None or work_order.id is None:
         return None
+    # Flush pending completion writes BEFORE the savepoint. begin_nested() flushes
+    # first; a concurrent StaleDataError raised inside that savepoint would be
+    # swallowed by the except below and turn the required 409 into a later 500.
+    db.flush()
     try:
         # Savepoint: a flag-table error must not poison the completion transaction.
         with db.begin_nested():
@@ -398,6 +403,8 @@ def apply_completion_cost_rollup(
             extra_data={"cost_breakdown": breakdown, "source": "completion_cost_rollup"},
         )
         return breakdown
+    except StaleDataError:
+        raise
     except Exception:  # pragma: no cover - a cost rollup must never fail a completion
         logger.exception(
             "completion cost rollup failed for WO %s (company %s); completion is unaffected",

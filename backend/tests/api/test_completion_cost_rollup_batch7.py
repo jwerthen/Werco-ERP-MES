@@ -23,6 +23,7 @@ import pytest
 from fastapi import status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.config import settings
 from app.core.security import create_access_token
@@ -1160,3 +1161,87 @@ def test_flag_read_failure_does_not_fail_operation_complete(client, db_session, 
     db_session.expire_all()
     wo = db_session.get(WorkOrder, wo.id)
     assert wo.status == WorkOrderStatus.COMPLETE
+
+
+def test_hour_rollup_error_still_fails_shop_floor_complete(client, db_session, monkeypatch):
+    """Hour rollup stays outside the flag-read except, so its errors still fail completion."""
+    _enable_rollup(monkeypatch)
+    admin = make_user(db_session)
+    part = make_part(db_session)
+    wc = make_work_center(db_session, hourly_rate=100.0)
+    wo = make_wo(db_session, part, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=5)
+    op = make_op(db_session, wo, wc, sequence=10, status_=OperationStatus.IN_PROGRESS, quantity_complete=5)
+    make_closed_entry(db_session, admin, wo, op, duration_hours=4.0)
+    db_session.commit()
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("hour rollup failed")
+
+    monkeypatch.setattr("app.api.endpoints.shop_floor.rollup_labor_hours_for_closed_entries", _boom)
+
+    with pytest.raises(RuntimeError, match="hour rollup failed"):
+        client.post(
+            f"/api/v1/shop-floor/operations/{op.id}/complete",
+            json={},
+            headers=headers_for(admin),
+        )
+
+    db_session.rollback()
+    db_session.expire_all()
+    op = db_session.get(WorkOrderOperation, op.id)
+    wo = db_session.get(WorkOrder, wo.id)
+    assert op.status != OperationStatus.COMPLETE
+    assert wo.status != WorkOrderStatus.COMPLETE
+    assert float(op.actual_run_hours or 0) == pytest.approx(0.0)
+    assert float(wo.actual_hours or 0) == pytest.approx(0.0)
+
+
+def test_stale_flag_savepoint_does_not_swallow_lock_conflict(client, db_session, monkeypatch):
+    """A StaleDataError on the completion flag savepoint must still surface as 409."""
+    _enable_rollup(monkeypatch)
+    admin = make_user(db_session)
+    part = make_part(db_session)
+    wc = make_work_center(db_session, hourly_rate=100.0)
+    wo = make_wo(db_session, part, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=5)
+    op = make_op(db_session, wo, wc, sequence=10, status_=OperationStatus.IN_PROGRESS)
+    make_closed_entry(db_session, admin, wo, op, duration_hours=4.0)
+    db_session.commit()
+
+    def _stale(company_id, db=None):
+        raise StaleDataError("simulated concurrent completion")
+
+    monkeypatch.setattr("app.services.completion_cost_service.is_labor_cost_rollup_enabled", _stale)
+
+    resp = client.post(
+        f"/api/v1/work-orders/operations/{op.id}/complete?quantity_complete=5&quantity_override_reason=desk+count",
+        headers=headers_for(admin),
+    )
+    assert resp.status_code == status.HTTP_409_CONFLICT, resp.text
+
+    db_session.rollback()
+    db_session.expire_all()
+    wo = db_session.get(WorkOrder, wo.id)
+    op = db_session.get(WorkOrderOperation, op.id)
+    assert wo.status != WorkOrderStatus.COMPLETE
+    assert op.status != OperationStatus.COMPLETE
+
+
+def test_completion_cost_rollup_reraises_stale_data_error(db_session, monkeypatch):
+    """apply_completion_cost_rollup must not swallow a lock conflict as a cost-side miss."""
+    admin = make_user(db_session)
+    part = make_part(db_session)
+    wo = make_wo(db_session, part, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=5)
+    db_session.commit()
+
+    def _stale(company_id, db=None):
+        raise StaleDataError("simulated concurrent completion")
+
+    monkeypatch.setattr("app.services.completion_cost_service.is_labor_cost_rollup_enabled", _stale)
+    with pytest.raises(StaleDataError):
+        apply_completion_cost_rollup(
+            db_session,
+            wo,
+            company_id=COMPANY_A,
+            user_id=admin.id,
+            audit=AuditService(db_session, admin),
+        )

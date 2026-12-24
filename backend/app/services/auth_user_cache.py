@@ -8,10 +8,11 @@ rebuilds the user (or the company's active flag) and skips the ``users`` /
 Authorization fields (role, active state, tenant, export / engineering
 grants, PIN-set stamp) live in an HMAC-SHA256 envelope keyed by
 ``SECRET_KEY``. The MAC also covers ``iat``, ``exp``, and the per-row
-generation, so a captured envelope cannot be written back after the key
-is deleted. Unsigned JSON, a bad MAC, an expired payload, a stale
-generation, or a payload that names another row is a miss and loads the
-live database row. The generation a hit must match lives in
+generation, and the subject kind (`user` vs `company`), so a captured
+envelope cannot be written back after the key is deleted or copied onto
+the other subject's key. Unsigned JSON, a bad MAC, an expired payload, a
+stale generation, a payload that names another row, or a payload whose
+kind does not match the lookup is a miss and loads the live database row. The generation a hit must match lives in
 ``auth_cache_generations``, not in Redis: rewriting ``auth:user:gen:{id}``
 or ``auth:epoch`` cannot roll that counter back, so a captured envelope
 cannot authorize a pre-invalidation identity. A missing or non-integer
@@ -420,7 +421,7 @@ def sign_cache_payload(payload: Dict[str, Any]) -> str:
     return json.dumps(envelope, separators=(",", ":"), default=str)
 
 
-def verify_cache_envelope(raw: Optional[str], expected_id: int) -> Optional[Dict[str, Any]]:
+def verify_cache_envelope(raw: Optional[str], expected_id: int, expected_kind: str) -> Optional[Dict[str, Any]]:
     if not raw:
         return None
     try:
@@ -436,6 +437,8 @@ def verify_cache_envelope(raw: Optional[str], expected_id: int) -> Optional[Dict
     if not hmac.compare_digest(mac, _mac_for(payload)):
         return None
     if payload.get("id") != expected_id:
+        return None
+    if payload.get("kind") != expected_kind:
         return None
     if not cache_payload_is_safe(payload):
         return None
@@ -479,11 +482,12 @@ def snapshot_user(user: User) -> Dict[str, Any]:
             payload[field] = bool(getattr(user, "floor_pin_hash", None))
             continue
         payload[field] = _serialize_value(getattr(user, field, None))
+    payload["kind"] = _SUBJECT_USER
     return payload
 
 
 def snapshot_company(company: Company) -> Dict[str, Any]:
-    return {"id": int(company.id), "is_active": bool(company.is_active)}
+    return {"id": int(company.id), "is_active": bool(company.is_active), "kind": _SUBJECT_COMPANY}
 
 
 def _stamp_freshness(
@@ -500,7 +504,7 @@ def _stamp_freshness(
     return stamped
 
 
-def _read_memory(store: Dict[int, tuple[float, str]], key: int) -> Optional[Dict[str, Any]]:
+def _read_memory(store: Dict[int, tuple[float, str]], key: int, expected_kind: str) -> Optional[Dict[str, Any]]:
     now = time.monotonic()
     with _memory_lock:
         entry = store.get(key)
@@ -509,7 +513,7 @@ def _read_memory(store: Dict[int, tuple[float, str]], key: int) -> Optional[Dict
             store.pop(key, None)
     if raw is None:
         return None
-    return verify_cache_envelope(raw, key)
+    return verify_cache_envelope(raw, key, expected_kind)
 
 
 def _write_memory(store: Dict[int, tuple[float, str]], key: int, envelope: str) -> None:
@@ -564,7 +568,7 @@ def get_cached_user_snapshot(user_id: int, db: Optional[Session] = None) -> Opti
         healthy, raw = redis_read(user_cache_key(user_id))
         if not healthy:
             return None
-        payload = verify_cache_envelope(raw, user_id)
+        payload = verify_cache_envelope(raw, user_id, _SUBJECT_USER)
         if payload is None:
             return None
         generation = _live_redis_generation(user_gen_key(user_id))
@@ -581,7 +585,7 @@ def get_cached_user_snapshot(user_id: int, db: Optional[Session] = None) -> Opti
         except (TypeError, ValueError):
             return None
         return payload
-    payload = _read_memory(_memory_users, user_id)
+    payload = _read_memory(_memory_users, user_id, _SUBJECT_USER)
     if payload is None:
         return None
     memory_gen = _memory_gen(_memory_user_gens, int(user_id))
@@ -601,7 +605,7 @@ def get_cached_company_snapshot(company_id: int, db: Optional[Session] = None) -
         healthy, raw = redis_read(company_cache_key(company_id))
         if not healthy:
             return None
-        payload = verify_cache_envelope(raw, company_id)
+        payload = verify_cache_envelope(raw, company_id, _SUBJECT_COMPANY)
         if payload is None:
             return None
         generation = _live_redis_generation(company_gen_key(company_id))
@@ -618,7 +622,7 @@ def get_cached_company_snapshot(company_id: int, db: Optional[Session] = None) -
         except (TypeError, ValueError):
             return None
         return payload
-    payload = _read_memory(_memory_companies, company_id)
+    payload = _read_memory(_memory_companies, company_id, _SUBJECT_COMPANY)
     if payload is None:
         return None
     memory_gen = _memory_gen(_memory_company_gens, int(company_id))
@@ -713,6 +717,8 @@ def user_from_snapshot(snapshot: Dict[str, Any]) -> Optional[User]:
     """Rebuild a detached User from a verified snapshot. Secrets stay unloaded."""
     if not isinstance(snapshot, dict) or snapshot.get("id") is None:
         return None
+    if snapshot.get("kind") != _SUBJECT_USER:
+        return None
     if not cache_payload_is_safe(snapshot):
         return None
     try:
@@ -804,7 +810,7 @@ def load_user_for_auth(db: Session, user_id: int) -> Optional[User]:
 def company_is_active(db: Session, company_id: int) -> Optional[bool]:
     """``True`` / ``False`` when the company exists, ``None`` when it does not."""
     snapshot = get_cached_company_snapshot(company_id, db)
-    if snapshot is not None and "is_active" in snapshot:
+    if snapshot is not None and snapshot.get("kind") == _SUBJECT_COMPANY and "is_active" in snapshot:
         return bool(snapshot["is_active"])
     expected_gen = current_company_generation(company_id, db=db)
     company = db.query(Company).filter(Company.id == company_id).first()

@@ -5616,16 +5616,22 @@ def complete_operation(
     # COST-3 (Batch 7, OPT-IN): accumulate each just-closed entry's duration into
     # operation setup/run hours and work_order.actual_hours -- summed across ALL operators.
     # A flag-read failure must not fail the completion; the savepoint keeps the session usable.
+    # Flush first so begin_nested()'s pre-savepoint flush cannot swallow a StaleDataError.
+    db.flush()
+    rollup_hours = False
     try:
         with db.begin_nested():
             rollup_hours = is_labor_cost_rollup_enabled(company_id, db=db)
-        if rollup_hours:
-            rollup_labor_hours_for_closed_entries(work_order, operation, open_entries)
+    except StaleDataError:
+        raise
     except Exception:
         logger.exception(
             "labor-cost flag read failed on shop-floor complete of WO %s; completion is unaffected",
             work_order.id,
         )
+        rollup_hours = False
+    if rollup_hours:
+        rollup_labor_hours_for_closed_entries(work_order, operation, open_entries)
 
     # The flush mirrors the clock-out twin: the tied-material consumption below issues
     # SELECTs while the version-mapped WorkOrder / WorkOrderOperation rows are dirty, and
