@@ -65,7 +65,12 @@ jest.mock('../services/realtime', () => ({
 
 const mockedApi = api as jest.Mocked<typeof api>;
 
-const nestOp = (id: number, nestId: number, cnc: string) => ({
+const nestOp = (
+  id: number,
+  nestId: number,
+  cnc: string,
+  nestUnits?: Array<{ part_id: number; part_number: string; part_name: string }>
+) => ({
   id,
   version: 1,
   work_order_id: 42,
@@ -89,6 +94,7 @@ const nestOp = (id: number, nestId: number, cnc: string) => ({
     thickness: '0.250',
     sheet_size: '60 x 120',
     has_document: false,
+    nest_units: nestUnits,
   },
 });
 
@@ -217,11 +223,15 @@ describe('WorkOrderDetail inline assembly edit', () => {
   it('opens the Assembly tile editor from a nest-row Set assembly action', async () => {
     const scrollIntoView = jest.fn();
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    const focus = jest.spyOn(HTMLElement.prototype, 'focus');
     renderDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'More for CNC# 07348' }));
     fireEvent.click(await screen.findByTestId('set-nest-assembly'));
-    expect(await screen.findByRole('combobox', { name: 'Assembly' })).toBeInTheDocument();
+    const combo = await screen.findByRole('combobox', { name: 'Assembly' });
     expect(scrollIntoView).toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(combo).toHaveFocus();
+    focus.mockRestore();
   });
 
   it('hides nest-row Set assembly on a non-laser work order that still shows nests', async () => {
@@ -253,6 +263,49 @@ describe('WorkOrderDetail inline assembly edit', () => {
             { part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' },
             { part_id: 91, part_number: 'ASM-200', part_name: 'Bracket assembly' },
           ],
+        })
+      );
+      const options = jest.mocked(useWebSocket).mock.calls.at(-1)?.[0];
+      expect(options?.onMessage).toBeDefined();
+      await act(async () => {
+        options?.onMessage?.({ type: 'work_order_update', data: { work_order_id: 42 } }, new MessageEvent('message'));
+        await jest.advanceTimersByTimeAsync(500);
+      });
+      await clickSave();
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(mockedApi.setLaserNestUnit).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Assembly changed by someone else')).toBeInTheDocument();
+  });
+
+  it('raises the conflict dialog when one nest is retagged and the job union stays the same', async () => {
+    const panel = { part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' };
+    const bracket = { part_id: 91, part_number: 'ASM-200', part_name: 'Bracket assembly' };
+    mockedApi.getWorkOrder.mockResolvedValue(
+      makeWorkOrder({
+        nest_units: [panel, bracket],
+        operations: [
+          nestOp(71, 501, '07348', [panel]),
+          nestOp(72, 502, '07347', [panel, bracket]),
+        ] as WorkOrder['operations'],
+      })
+    );
+    const input = await openAssemblyEditor('Edit assembly');
+    await pick(input, 'bracket', 'ASM-200 — Bracket assembly');
+
+    jest.useFakeTimers();
+    try {
+      mockedApi.getWorkOrder.mockResolvedValue(
+        makeWorkOrder({
+          version: 7,
+          nest_units: [panel, bracket],
+          operations: [
+            nestOp(71, 501, '07348', [bracket]),
+            nestOp(72, 502, '07347', [panel, bracket]),
+          ] as WorkOrder['operations'],
         })
       );
       const options = jest.mocked(useWebSocket).mock.calls.at(-1)?.[0];

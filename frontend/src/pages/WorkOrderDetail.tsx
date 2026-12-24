@@ -59,7 +59,7 @@ import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
 import { OperationCard, operationGroupClass } from '../components/workorders/OperationCard';
 import LaserNestSummary, { laserNestSpecLine } from '../components/workorders/LaserNestSummary';
 import LaserNestCutList from '../components/laser/LaserNestCutList';
-import { formatNestUnits, nestUnitsFingerprint } from '../utils/nestUnits';
+import { formatNestUnits, laserAssemblyFingerprint } from '../utils/nestUnits';
 import LaserNestRemainingStrip from '../components/laser/LaserNestRemainingStrip';
 import RoutingEditor from '../components/workorders/RoutingEditor';
 import { isOperationFinished, routingEditableWorkOrder } from '../utils/routingChange';
@@ -1988,7 +1988,7 @@ export default function WorkOrderDetail() {
   // POST /laser-nests/{id}/unit on one live nest; the server stamps every live
   // nest on the job so the list, detail, floor, and no-assembly worklist agree.
   const assemblyDraftSeed = workOrder?.nest_units?.[0] ? String(workOrder.nest_units[0].part_id) : '';
-  const assemblyServerFingerprint = nestUnitsFingerprint(workOrder?.nest_units);
+  const assemblyServerFingerprint = laserAssemblyFingerprint(workOrder);
   const hasLaserAssembly = (workOrder?.nest_units?.length ?? 0) > 0;
   const laserAssemblyNestId = workOrder?.operations?.find(op => op.laser_nest)?.laser_nest?.id ?? null;
   const canEditLaserAssembly =
@@ -2026,7 +2026,10 @@ export default function WorkOrderDetail() {
     // same offset: block:'nearest' treats a tile hidden under those bars as
     // already on screen.
     document.getElementById('wo-assembly-tile')?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
-    document.getElementById('wo-assembly-edit')?.focus();
+    // Default focus() scrolls the input into view. The ComboBox has no
+    // scroll-mt-32, so that scroll can abort the tile's smooth scroll and
+    // leave the editor under the sticky top bar and left-to-cut strip.
+    document.getElementById('wo-assembly-edit')?.focus({ preventScroll: true });
   }, [assemblyEditing, assemblyPartsError]);
 
   const assemblyOptions = useMemo(() => {
@@ -3925,7 +3928,7 @@ export default function WorkOrderDetail() {
                         placeholder="Search assemblies"
                         noResultsLabel="No matching assembly. Add it on the Parts page first."
                         disabled={savingAssembly}
-                        className="input w-full !px-1.5 !py-0.5 !text-sm font-normal"
+                        className="input w-full !px-1.5 !py-0.5 !text-sm font-normal scroll-mt-32"
                       />
                     )}
                   </span>

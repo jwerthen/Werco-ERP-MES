@@ -1,4 +1,4 @@
-import { formatNestUnits, nestUnitsFingerprint } from './nestUnits';
+import { formatNestUnits, laserAssemblyFingerprint, nestUnitsFingerprint } from './nestUnits';
 
 describe('formatNestUnits', () => {
   it('returns null when nothing is linked', () => {
@@ -50,5 +50,54 @@ describe('nestUnitsFingerprint', () => {
         { part_id: 90, part_number: 'ASM-100', part_name: 'Panel' },
       ])
     ).toBe('90,91');
+  });
+});
+
+describe('laserAssemblyFingerprint', () => {
+  const panel = { part_id: 90, part_number: 'ASM-100', part_name: 'Panel' };
+  const bracket = { part_id: 91, part_number: 'ASM-200', part_name: 'Bracket' };
+
+  it('falls back to the job union when the payload has no nests', () => {
+    expect(laserAssemblyFingerprint({ nest_units: [panel] })).toBe('90');
+  });
+
+  it('changes when one nest is retagged even if the job union stays the same', () => {
+    const before = laserAssemblyFingerprint({
+      nest_units: [panel, bracket],
+      operations: [
+        { laser_nest: { id: 501, nest_units: [panel] } },
+        { laser_nest: { id: 502, nest_units: [panel, bracket] } },
+      ],
+    });
+    const after = laserAssemblyFingerprint({
+      nest_units: [panel, bracket],
+      operations: [
+        { laser_nest: { id: 501, nest_units: [bracket] } },
+        { laser_nest: { id: 502, nest_units: [panel, bracket] } },
+      ],
+    });
+    expect(before).not.toBe(after);
+    expect(before.startsWith('90,91#')).toBe(true);
+    expect(after.startsWith('90,91#')).toBe(true);
+  });
+
+  it('ignores nest order', () => {
+    expect(
+      laserAssemblyFingerprint({
+        nest_units: [panel, bracket],
+        operations: [
+          { laser_nest: { id: 502, nest_units: [bracket] } },
+          { laser_nest: { id: 501, nest_units: [panel] } },
+        ],
+      })
+    ).toBe(
+      laserAssemblyFingerprint({
+        nest_units: [bracket, panel],
+        operations: [
+          { laser_nest: { id: 501, nest_units: [panel] } },
+          { laser_nest: { id: 502, nest_units: [bracket] } },
+        ],
+      })
+    );
   });
 });
