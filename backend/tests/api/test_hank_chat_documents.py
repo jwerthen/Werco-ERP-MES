@@ -112,7 +112,7 @@ def test_attachment_validation_runs_before_ai_call(client, auth_headers, source,
         pytest.fail('Invalid document attachment reached the model')
 
     monkeypatch.setattr(copilot_service, 'run_llm_task', forbidden)
-    endpoint._rate_buckets.clear()
+    endpoint.reset_copilot_rate_limit()
     response = client.post(
         '/api/v1/copilot/chat',
         headers=auth_headers,
@@ -122,7 +122,7 @@ def test_attachment_validation_runs_before_ai_call(client, auth_headers, source,
         },
     )
     assert response.status_code == 409
-    endpoint._rate_buckets.clear()
+    endpoint.reset_copilot_rate_limit()
 
 
 def test_chat_attaches_saved_manifest_and_returns_pdf_link_without_reextracting(
@@ -144,7 +144,7 @@ def test_chat_attaches_saved_manifest_and_returns_pdf_link_without_reextracting(
 
     monkeypatch.setattr(copilot_service, 'run_llm_task', model)
     monkeypatch.setattr('app.services.hank_intake_service.analyze_pdf', no_extract)
-    endpoint._rate_buckets.clear()
+    endpoint.reset_copilot_rate_limit()
     response = client.post(
         '/api/v1/copilot/chat?stream=false',
         headers=auth_headers,
@@ -160,7 +160,7 @@ def test_chat_attaches_saved_manifest_and_returns_pdf_link_without_reextracting(
     assert all(block['type'] == 'text' for block in contents)
     assert str(source.id) in contents[0]['text'] and 'attached_document_evidence' in contents[0]['text']
     assert 'storage_ref' not in json.dumps(contents)
-    endpoint._rate_buckets.clear()
+    endpoint.reset_copilot_rate_limit()
 
 
 def test_evidence_tool_preserves_tenant_injection(db_session, test_user, source):

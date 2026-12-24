@@ -3,11 +3,13 @@ from .ai_usage import AIUsageEvent
 from .analytics import ReportTemplate
 from .api_token import ApiToken
 from .audit_log import AuditLog
+from .auth_cache_generation import AuthCacheGeneration
 from .bom import BOM, BOMItem, BOMItemType
 from .calibration import CalibrationRecord, CalibrationStatus, Equipment
 from .carrier_account import CarrierAccount, CompanyShippingProfile
 from .comment import Comment, CommentMention, EntityWatcher
 from .company import Company
+from .company_feature_flag import CompanyFeatureFlag
 from .consumable import ConsumableCheckout
 from .continuous_improvement import ImprovementActivity, ImprovementSuggestion
 from .custom_field import CustomFieldDefinition, CustomFieldValue, EntityType, FieldType
@@ -265,6 +267,8 @@ __all__ = [
     "UserWorkspaceRecord",
     "TeamWorkspaceRecord",
     "Company",
+    "AuthCacheGeneration",
+    "CompanyFeatureFlag",
     "ConsumableCheckout",
     "AIInteractionEvent",
     "AICorrection",

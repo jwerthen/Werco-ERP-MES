@@ -35,6 +35,7 @@ from typing import Iterable, Optional
 
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.db.ledger_filter import work_order_ledger_filter
 from app.models.inventory import InventoryTransaction, TransactionType
@@ -91,7 +92,9 @@ def rollup_labor_hours_for_closed_entries(
     return added
 
 
-def _operation_duration_by_type(db: Session, operation_ids: list[int]) -> dict[int, tuple[float, float]]:
+def _operation_duration_by_type(
+    db: Session, operation_ids: list[int], company_id: Optional[int] = None
+) -> dict[int, tuple[float, float]]:
     """SUM(duration_hours) per operation, split into (setup_hours, run_hours).
 
     The durable-evidence aggregation that backs the monotonic-up reconcile rollup
@@ -114,11 +117,10 @@ def _operation_duration_by_type(db: Session, operation_ids: list[int]) -> dict[i
         )
         .group_by(TimeEntry.operation_id, TimeEntry.entry_type)
     )
-    # G5-A opt-in: when REQUIRE_APPROVED_LABOR_FOR_COST is ON, only supervisor-approved
-    # entries feed the monotonic-up hour rollup (and thus actual_cost). The flag is
-    # GLOBAL (resolved via the shared chokepoint); company_id is informational so this
-    # function need not thread it. Default OFF -> no predicate -> identical to before.
-    if is_approved_labor_required():
+    # G5-A opt-in: when the company's REQUIRE_APPROVED_LABOR_FOR_COST flag is ON,
+    # only supervisor-approved entries feed the monotonic-up hour rollup (and thus
+    # actual_cost). Default OFF -> no predicate -> identical to before.
+    if is_approved_labor_required(company_id, db=db):
         rows_query = rows_query.filter(TimeEntry.approved.isnot(None))
     rows = rows_query.all()
     for row in rows:
@@ -149,7 +151,7 @@ def rollup_labor_hours_from_evidence(db: Session, work_order: WorkOrder) -> bool
     operations = [op for op in (work_order.operations or []) if op.id is not None]
     if not operations:
         return False
-    by_op = _operation_duration_by_type(db, [op.id for op in operations])
+    by_op = _operation_duration_by_type(db, [op.id for op in operations], company_id=work_order.company_id)
 
     changed = False
     wo_total = 0.0
@@ -345,13 +347,23 @@ def apply_completion_cost_rollup(
 
     Best-effort: the whole body is wrapped so a cost-side error can NEVER fail an
     otherwise-valid completion (the hour/cost figures are additive, not a correctness
-    gate on the status change). Returns the cost breakdown when it ran, else ``None``.
+    gate on the status change). The per-company flag read is inside that try, and
+    inside a savepoint, so a cache-miss query failure cannot escape or abort the
+    caller's completion transaction. Returns the cost breakdown when it ran, else
+    ``None``.
     """
-    if not is_labor_cost_rollup_enabled(company_id):
-        return None
     if work_order is None or work_order.id is None:
         return None
+    # Flush pending completion writes BEFORE the savepoint. begin_nested() flushes
+    # first; a concurrent StaleDataError raised inside that savepoint would be
+    # swallowed by the except below and turn the required 409 into a later 500.
+    db.flush()
     try:
+        # Savepoint: a flag-table error must not poison the completion transaction.
+        with db.begin_nested():
+            rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
+        if not rollup_enabled:
+            return None
         old_hours = float(work_order.actual_hours or 0)
         old_cost = float(work_order.actual_cost or 0)
 
@@ -391,6 +403,8 @@ def apply_completion_cost_rollup(
             extra_data={"cost_breakdown": breakdown, "source": "completion_cost_rollup"},
         )
         return breakdown
+    except StaleDataError:
+        raise
     except Exception:  # pragma: no cover - a cost rollup must never fail a completion
         logger.exception(
             "completion cost rollup failed for WO %s (company %s); completion is unaffected",

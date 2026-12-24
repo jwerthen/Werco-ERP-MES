@@ -12,21 +12,20 @@ POST /api/v1/copilot/chat
   for a plain JSON response.
 - Per-user rate limit (default 20 requests/minute, ``COPILOT_RATE_LIMIT_PER_MINUTE``)
   on top of the app-wide slowapi per-IP limits configured in ``app/main.py``.
+  The budget is shared across processes through Redis when ``REDIS_URL`` is set.
 """
 
 import json
 import logging
 import os
-import threading
-import time
-from collections import defaultdict, deque
-from typing import Deque, Dict, Generator
+from typing import Generator
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_company_id, get_current_user
+from app.core.rate_limiter import check_rate_limit, reset_rate_limiter_for_tests
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.copilot import CopilotChatRequest, CopilotChatResponse
@@ -38,45 +37,31 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # ---------------------------------------------------------------------------
-# Per-user rate limit (in-process sliding window).
+# Per-user rate limit (Redis sliding window, in-process fallback).
 # The global slowapi middleware in app/main.py is keyed by client IP; copilot
 # turns are expensive (multi-call LLM loops), so we add a per-user budget here.
-# TODO(redis): move this per-user limiter to Redis so the budget is shared across processes/replicas.
+# The budget is shared across processes/replicas through Redis.
 # ---------------------------------------------------------------------------
 COPILOT_RATE_LIMIT_PER_MINUTE = int(os.getenv("COPILOT_RATE_LIMIT_PER_MINUTE", "20"))
 _RATE_WINDOW_SECONDS = 60.0
-_rate_buckets: Dict[int, Deque[float]] = defaultdict(deque)
-_rate_lock = threading.Lock()
+
+
+def _copilot_rate_key(user_id: int) -> str:
+    return f"copilot:user:{int(user_id)}"
+
+
+def reset_copilot_rate_limit() -> None:
+    """Clear the in-process fallback. Tests call this between cases."""
+    reset_rate_limiter_for_tests()
 
 
 def _check_rate_limit(user_id: int) -> None:
-    now = time.monotonic()
-    with _rate_lock:
-        # Drop every bucket whose entries have all aged out, not just this
-        # caller's. `_rate_buckets` is a defaultdict that used to keep one
-        # entry per user id for the life of the process, so a long-running
-        # worker leaked a deque per user who ever opened copilot. Pruning only
-        # the caller would release nothing -- their bucket is re-appended
-        # below; it is the users who never come back that accumulate. A
-        # bucket's newest timestamp is its youngest, so if that one is outside
-        # the window the whole bucket is dead. The scan is O(users active in
-        # the last minute), against a request that runs a multi-call LLM loop.
-        stale = [uid for uid, seen in _rate_buckets.items() if not seen or now - seen[-1] > _RATE_WINDOW_SECONDS]
-        for uid in stale:
-            del _rate_buckets[uid]
-
-        bucket = _rate_buckets[user_id]
-        while bucket and now - bucket[0] > _RATE_WINDOW_SECONDS:
-            bucket.popleft()
-        if len(bucket) >= COPILOT_RATE_LIMIT_PER_MINUTE:
-            # Nothing is appended on this path, so an emptied bucket would
-            # linger until the next caller's sweep. Reachable when the limit is
-            # configured to 0 (copilot disabled), where every rejected user id
-            # would otherwise leave an empty deque behind.
-            if not bucket:
-                del _rate_buckets[user_id]
-            raise HTTPException(status_code=429, detail="Hank rate limit exceeded; try again in a minute.")
-        bucket.append(now)
+    if not check_rate_limit(
+        _copilot_rate_key(user_id),
+        limit=COPILOT_RATE_LIMIT_PER_MINUTE,
+        window_seconds=_RATE_WINDOW_SECONDS,
+    ):
+        raise HTTPException(status_code=429, detail="Hank rate limit exceeded; try again in a minute.")
 
 
 def _sse_frame(payload: dict) -> str:

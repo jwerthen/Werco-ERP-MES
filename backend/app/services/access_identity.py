@@ -17,8 +17,8 @@ from app.core.floor_pin import (
     FLOOR_PIN_REAUTH_MESSAGE,
     pin_session_still_valid,
 )
-from app.models.company import Company
 from app.models.user import User, UserRole
+from app.services.auth_user_cache import company_is_active, load_user_for_auth
 
 
 @dataclass(frozen=True)
@@ -42,8 +42,8 @@ def _invalid_credentials() -> HTTPException:
 def require_active_company(db: Session, company_id: int, *, allow_inactive: bool = False) -> None:
     if type(company_id) is not int or company_id <= 0:
         raise _invalid_credentials()
-    company = db.query(Company).filter(Company.id == company_id).first()
-    if company is None or (not company.is_active and not allow_inactive):
+    active = company_is_active(db, company_id)
+    if active is None or (not active and not allow_inactive):
         raise HTTPException(403, "Company is unavailable")
 
 
@@ -79,7 +79,7 @@ def resolve_access_identity(
     if user_id <= 0 or user_id > 2**31 - 1:
         raise _invalid_credentials()
 
-    user = db.query(User).filter(User.id == user_id).first()
+    user = load_user_for_auth(db, user_id)
     if user is None:
         raise _invalid_credentials()
     if not user.is_active:

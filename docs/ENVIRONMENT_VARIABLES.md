@@ -372,17 +372,18 @@ so the two can never disagree. This replaces the old hardcoded `$45`/`$50` labor
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `LABOR_COST_ROLLUP_ENABLED` | No | `false` | Master switch for the opt-in cost/hours rollup on WO completion (and the flag-gated labor/overhead legs of the cost-analysis report). Currently a **global** flag — see note below. |
-| `REQUIRE_APPROVED_LABOR_FOR_COST` | No | `false` | Opt-in: when **ON**, labor-cost rollups count **only supervisor-approved** TimeEntries (`approved IS NOT NULL`). Default **OFF** → behavior byte-identical to before this flag existed. Currently a **global** flag — see note below. |
+| `LABOR_COST_ROLLUP_ENABLED` | No | `false` | Install-wide **default** for the per-company flag `labor_cost_rollup_enabled`. A company with no override row keeps this value. |
+| `REQUIRE_APPROVED_LABOR_FOR_COST` | No | `false` | Install-wide **default** for the per-company flag `require_approved_labor_for_cost`. A company with no override row keeps this value. |
+| `AUTH_USER_CACHE_TTL_SECONDS` | No | `15` | TTL of the HMAC-signed `auth:user:{id}` / `auth:company:{id}` snapshot. The MAC covers `iat`, `exp`, the per-row generation, and the subject `kind` (`user` vs `company`). A verified hit skips the user and company primary-key read. The generation a hit must match lives in `auth_cache_generations`; rewriting Redis generation or epoch keys cannot restore a pre-invalidation identity. A missing or non-integer Redis generation is a miss. Password hashes, PIN hashes, and badge `employee_id` are never stored. Writes bump the database generation in the same transaction and delete the key after commit. If the Redis bump cannot complete, the row is marked untrusted and later fills cannot restore the old snapshot. If invalidation cannot finish at all, cache reads refuse Redis snapshots until recovery bumps `auth:epoch`. That recovery does not wait for an in-flight reconnect. When `REDIS_URL` is set, a Redis outage loads the live row and does not authorize from process memory. |
+| `FEATURE_FLAG_CACHE_TTL_SECONDS` | No | `30` | TTL of the HMAC-signed per-company feature-flag cache. Unsigned JSON or a bad MAC is a miss. A write through `PUT /companies/me/feature-flags/{flag_key}` invalidates after commit. When Redis is healthy a missing key is a miss. |
 | `DEFAULT_LABOR_RATE` | No | `75.0` | Fallback labor rate ($/hour) used when a work center has no positive `WorkCenter.hourly_rate`. **Placeholder — a finance owner should set the real shop rate.** |
 | `DEFAULT_OVERHEAD_RATE` | No | `0.0` | Overhead/burden rate ($/hour) charged on actual labor hours when a work center carries no overhead rate. |
 
-> **Note:** `LABOR_COST_ROLLUP_ENABLED` is **global** today because the `Company` model has no
-> per-company settings/feature-flags column yet. The resolution helper
-> (`labor_cost_service.is_labor_cost_rollup_enabled`) already accepts a `company_id` and is the single
-> chokepoint to repoint at a per-company field when one is added — promoting the flag to per-tenant will
-> not require touching the rollup callers. The `no_labor_recorded` data-quality signal on completion
-> fires **regardless** of this flag.
+> **Note:** `LABOR_COST_ROLLUP_ENABLED` is the install-wide default. Per-company overrides live in
+> `company_feature_flags` (migration `159`) and are resolved by
+> `labor_cost_service.is_labor_cost_rollup_enabled(company_id)`. An Admin toggles a company with
+> `PUT /companies/me/feature-flags/labor_cost_rollup_enabled`. The `no_labor_recorded` data-quality
+> signal on completion fires **regardless** of this flag.
 
 > **`REQUIRE_APPROVED_LABOR_FOR_COST` (Batch-11B / G5-A) is an approval *filter*, not a master
 > switch.** It does not turn cost rollup on or off — that is `LABOR_COST_ROLLUP_ENABLED`'s job. It only
@@ -392,9 +393,9 @@ so the two can never disagree. This replaces the old hardcoded `$45`/`$50` labor
 > so un-approved shop-floor labor is excluded from cost until a supervisor/quality lead signs off via
 > `POST /shop-floor/time-entries/{id}/approve` (sets `approved` / `approved_by`). When **OFF** (the
 > default), every closed TimeEntry feeds the labor-cost legs exactly as before — byte-identical
-> behavior. Like `LABOR_COST_ROLLUP_ENABLED` it is **global** today and resolved through the same
-> chokepoint module (`labor_cost_service.is_approved_labor_required`, which accepts a `company_id`) so
-> it can be promoted to a per-tenant flag in one place later.
+> behavior. Like `LABOR_COST_ROLLUP_ENABLED` it is resolved per company through
+> `labor_cost_service.is_approved_labor_required(company_id)`, with the setting as the default
+> when the company has no override row.
 
 ### Shop-Floor Dashboard Reconcile (work-order completion read path)
 
@@ -966,7 +967,7 @@ there is no backend speech service or automatic remote fallback.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `COPILOT_RATE_LIMIT_PER_MINUTE` | No | `20` | Per-user request budget per minute (in-process sliding window, on top of the app-wide per-IP limits). Excess returns 429 |
+| `COPILOT_RATE_LIMIT_PER_MINUTE` | No | `20` | Per-user request budget per minute (Redis sliding window when `REDIS_URL` is set, otherwise an in-process window; on top of the app-wide per-IP limits). Excess returns 429 |
 | `COPILOT_MAX_TOOL_ROUNDS` | No | `8` | Tool-use rounds per chat turn before the model is forced to answer from gathered data (`truncated: true` in the response) |
 | `COPILOT_MAX_OUTPUT_TOKENS` | No | `8192` | Output-token cap for the forced-final answer, shared by Opus 5.5 thinking and visible text. An explicitly set legacy value also supplies the tool-call cap unless `COPILOT_MAX_TOOL_OUTPUT_TOKENS` is set |
 | `COPILOT_MAX_TOOL_OUTPUT_TOKENS` | No | `8192` | Output-token cap while tools are available, providing room for structured receiving proposals. Actual generated tokens are billed, not this ceiling. Does not itself escalate the model tier. A truncated tool response is never executed |

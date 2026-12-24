@@ -19,12 +19,21 @@ from app.api.deps import (
     get_current_user,
     require_role,
 )
-from app.core.credentials import API_TOKEN_EGRESS_SWITCH, API_TOKEN_FLOOR_PIN_ADMIN, is_api_token_credential
+from app.core.credentials import (
+    API_TOKEN_EGRESS_SWITCH,
+    API_TOKEN_FEATURE_FLAG,
+    API_TOKEN_FLOOR_PIN_ADMIN,
+    is_api_token_credential,
+)
 from app.db.database import get_db
 from app.models.company import Company
+from app.models.company_feature_flag import CompanyFeatureFlag
 from app.models.user import User, UserRole
 from app.schemas.company import (
     CompanyAIEgressUpdate,
+    CompanyFeatureFlagsResponse,
+    CompanyFeatureFlagState,
+    CompanyFeatureFlagUpdate,
     CompanyFloorPinPolicyResponse,
     CompanyFloorPinPolicyUpdate,
     CompanyResponse,
@@ -32,6 +41,7 @@ from app.schemas.company import (
     CompanyUpdate,
 )
 from app.services.audit_service import AuditService
+from app.services.feature_flag_service import KNOWN_FLAGS, default_for, resolved_flags, set_flag
 
 router = APIRouter()
 
@@ -42,6 +52,9 @@ AI_EGRESS_AUDIT_UNAVAILABLE_DETAIL = (
 # What the floor-PIN policy flip answers when its REQUIRED audit rows cannot be written.
 FLOOR_PIN_POLICY_AUDIT_UNAVAILABLE_DETAIL = (
     "The audit record for this Employee ID sign-in PIN policy change could not be saved; nothing was changed. Retry."
+)
+FEATURE_FLAG_AUDIT_UNAVAILABLE_DETAIL = (
+    "The audit record for this feature-flag change could not be saved; nothing was changed. Retry."
 )
 
 
@@ -341,3 +354,96 @@ def update_my_company_floor_pin_policy(
         }
     )
     return response
+
+
+def _feature_flag_states(db: Session, company_id: int) -> list[CompanyFeatureFlagState]:
+    resolved = resolved_flags(company_id, db=db)
+    overridden = {
+        row.flag_key for row in db.query(CompanyFeatureFlag).filter(CompanyFeatureFlag.company_id == company_id).all()
+    }
+    return [
+        CompanyFeatureFlagState(
+            key=key,
+            enabled=bool(resolved[key]),
+            overridden=key in overridden,
+            default=default_for(key),
+        )
+        for key in KNOWN_FLAGS
+    ]
+
+
+@router.get(
+    "/me/feature-flags",
+    response_model=CompanyFeatureFlagsResponse,
+    summary="List the active company's feature flags",
+)
+def get_my_company_feature_flags(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Resolved feature flags for the caller's active company.
+
+    A missing override row means the install-wide setting applies. Both labor-cost
+    flags default OFF, so a company that has never been configured behaves exactly
+    as it did when the flags were global.
+    """
+    return CompanyFeatureFlagsResponse(flags=_feature_flag_states(db, company_id))
+
+
+@router.put(
+    "/me/feature-flags/{flag_key}",
+    response_model=CompanyFeatureFlagsResponse,
+    summary="Set one feature flag for the active company",
+)
+def update_my_company_feature_flag(
+    flag_key: str,
+    payload: CompanyFeatureFlagUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role([UserRole.ADMIN])),
+    company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
+):
+    """Turn one known feature flag on or off for the caller's active company (Admin).
+
+    A person's judgment: ANY API token is refused **403** before anything is read,
+    and the route is not an MCP tool. A real flip writes a REQUIRED audit row in
+    the same transaction (**503**, nothing changed, if it cannot be written).
+    Setting the value the company already resolves to still stores the override
+    so a later change of the install default does not silently flip the tenant.
+    """
+    if is_api_token_credential(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=API_TOKEN_FEATURE_FLAG)
+    if flag_key not in KNOWN_FLAGS:
+        raise HTTPException(status_code=404, detail="Unknown feature flag")
+
+    previous = resolved_flags(company_id, db=db)[flag_key]
+    if previous == payload.enabled:
+        existing = (
+            db.query(CompanyFeatureFlag)
+            .filter(CompanyFeatureFlag.company_id == company_id, CompanyFeatureFlag.flag_key == flag_key)
+            .first()
+        )
+        if existing is not None and bool(existing.enabled) == payload.enabled:
+            return CompanyFeatureFlagsResponse(flags=_feature_flag_states(db, company_id))
+
+    with required_audit(db, FEATURE_FLAG_AUDIT_UNAVAILABLE_DETAIL):
+        set_flag(
+            db,
+            company_id=company_id,
+            flag_key=flag_key,
+            enabled=payload.enabled,
+            updated_by=current_user.id,
+        )
+        audit.log_required(
+            action=AuditService.ACTIONS["UPDATE"],
+            resource_type="company",
+            resource_id=company_id,
+            resource_identifier=flag_key,
+            description=f"Company feature flag {flag_key} updated",
+            old_values={flag_key: previous},
+            new_values={flag_key: payload.enabled},
+            extra_data={"feature_flag": flag_key, "company_id": company_id},
+        )
+        db.commit()
+    return CompanyFeatureFlagsResponse(flags=_feature_flag_states(db, company_id))

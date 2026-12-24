@@ -740,12 +740,11 @@ class Settings(BaseSettings):
     # The ``no_labor_recorded`` data-quality signal and the labor-hour rollup's
     # downstream-rate consistency (COST-5) are independent of this flag where noted.
     #
-    # TODO(per-company): this is a GLOBAL flag because the Company model currently has
-    # no settings/feature-flags JSON column (see app/models/company.py). When a
-    # per-company settings field is added, promote this to a per-tenant flag so a
-    # trusted shop can enable cost rollup without forcing it on every tenant; the
-    # resolution helper (services/labor_cost_service.is_labor_cost_rollup_enabled)
-    # is the single chokepoint to repoint at that field.
+    # Install-wide DEFAULT for the per-company flag of the same name
+    # (``company_feature_flags``, migration 159). A company with no override row
+    # keeps this value, so existing tenants stay OFF until an Admin enables the
+    # flag for that company. Resolution lives in
+    # ``services/labor_cost_service.is_labor_cost_rollup_enabled``.
     LABOR_COST_ROLLUP_ENABLED: bool = False
 
     # Whether labor-cost rollups count ONLY supervisor-approved TimeEntries (G5-A).
@@ -757,11 +756,16 @@ class Settings(BaseSettings):
     # un-approved shop-floor labor is excluded from cost until a supervisor/quality lead
     # signs off (the approve/unapprove endpoints set ``approved`` / ``approved_by``).
     #
-    # GLOBAL for the same reason as ``LABOR_COST_ROLLUP_ENABLED`` (no per-company
-    # settings column yet); resolved through the SAME chokepoint
-    # (services/labor_cost_service.is_approved_labor_required) so it can be promoted to a
-    # per-tenant flag in one place later.
+    # Install-wide DEFAULT for the per-company flag of the same name; resolved
+    # through ``services/labor_cost_service.is_approved_labor_required``.
     REQUIRE_APPROVED_LABOR_FOR_COST: bool = False
+
+    # Short-TTL caches. Auth snapshots skip the user/company PK read on a
+    # verified HMAC hit and are invalidated on user / company writes;
+    # feature-flag reads use the same Redis (or the in-process fallback when
+    # Redis is unset).
+    AUTH_USER_CACHE_TTL_SECONDS: int = 15
+    FEATURE_FLAG_CACHE_TTL_SECONDS: int = 30
 
     # Default labor rate ($/hour) used when a work center has no ``hourly_rate``
     # (COST-5). The shared rate resolver prefers ``WorkCenter.hourly_rate`` so labor

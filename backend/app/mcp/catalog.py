@@ -90,6 +90,13 @@ FLOOR_PIN_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
     }
 )
 
+# Per-company feature-flag writes. The GET stays a tool.
+FEATURE_FLAG_OPERATIONS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("PUT", "/api/v1/companies/me/feature-flags/{flag_key}"),
+    }
+)
+
 # And the self-service password change (``POST /users/change-password``): changing a password is a
 # person's act in their own session. The route refuses every credential that is not an interactive
 # person (``app.core.credentials.PASSWORD_CHANGE_PEOPLE_ONLY``) -- API tokens and badge / station
@@ -423,6 +430,7 @@ EXCLUDED_OPERATIONS: FrozenSet[Tuple[str, str]] = (
     )
     | EGRESS_SWITCH_OPERATIONS
     | FLOOR_PIN_OPERATIONS
+    | FEATURE_FLAG_OPERATIONS
     | PASSWORD_OPERATIONS
     | DOCUMENT_ACCESS_OPERATIONS
     | ENGINEERING_AUTHORIZATION_OPERATIONS

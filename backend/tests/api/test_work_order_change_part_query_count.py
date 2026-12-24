@@ -173,6 +173,23 @@ def _measure(client, db: Session, *, subassemblies: int, dry_run: bool, rebuild:
     tag = f"{subassemblies}{int(dry_run)}{int(rebuild)}"
     one = _jobs(db, old, work_center, 1, tag=f"a{tag}", component_part_id=components[0])
     many = _jobs(db, old, work_center, 6, tag=f"b{tag}", component_part_id=components[0])
+    # Fill the auth cache before the counted requests. The first authenticated
+    # call otherwise pays the cache-miss reads that the second call skips, and
+    # ``(batch - single)`` is no longer a multiple of five. Dry-run leaves the
+    # jobs unchanged so the counted commit still measures the write path.
+    for ids in (one, many):
+        warmup = client.post(
+            BULK_URL,
+            headers=user_headers(manager),
+            json={
+                "work_order_ids": ids,
+                "new_part_id": target.id,
+                "reason": "Wrong part number",
+                "dry_run": True,
+                "rebuild_operations": rebuild,
+            },
+        )
+        assert warmup.status_code == 200, warmup.text
     single = _run(client, db, manager, one, target.id, dry_run=dry_run, rebuild=rebuild)
     batch = _run(client, db, manager, many, target.id, dry_run=dry_run, rebuild=rebuild)
     assert (batch - single) % 5 == 0, (single, batch)

@@ -200,6 +200,14 @@ API_TOKEN_WORK_ORDER_PART_CHANGE = (
     "the app, not with an API token."
 )
 
+# Per-company feature-flag writes (``PUT /companies/me/feature-flags/{flag_key}``).
+# Turning labor-cost rollup or the approved-labor cost filter on or off changes
+# what the shop treats as cost truth, so it is a person's judgment.
+API_TOKEN_FEATURE_FLAG = (
+    "A company feature flag is turned on or off by an Admin signed in to the app, not an API token: "
+    "changing what the shop treats as cost truth is a person's judgment."
+)
+
 # Replacing a laser nest (on a work order or in a template's stored plan) publishes a new nest PDF
 # and a change record whose reason is a person's judgment.
 API_TOKEN_NEST_REPLACE = (
