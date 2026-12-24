@@ -237,17 +237,35 @@ class LaserNestManualResponse(BaseModel):
         return value or "A"
 
 
-class NoAssemblyNestItem(BaseModel):
+class NoAssemblyNestProgram(BaseModel):
+    """One live CNC program / nest on a no-assembly worklist job."""
+
     laser_nest_id: int
     nest_name: str
     cnc_number: Optional[str] = None
-    work_order_id: Optional[int] = None
-    work_order_number: Optional[str] = None
-    parent_work_order_id: Optional[int] = None
     unit_part_id: Optional[int] = None
     planned_runs: int
     material: Optional[str] = None
     thickness: Optional[str] = None
+    sheet_size: Optional[str] = None
+
+
+class NoAssemblyNestItem(BaseModel):
+    """One laser nest work order on the no-assembly worklist.
+
+    ``laser_nest_id`` is a representative live nest on the job so the existing
+    ``POST /laser-nests/{id}/unit`` door can tag the whole work order.
+    """
+
+    laser_nest_id: int
+    work_order_id: Optional[int] = None
+    work_order_number: Optional[str] = None
+    parent_work_order_id: Optional[int] = None
+    nest_count: int
+    untagged_count: int
+    total_planned_runs: int
+    sheet_summary: Optional[str] = None
+    programs: List[NoAssemblyNestProgram]
 
 
 class NoAssemblyNestListResponse(BaseModel):

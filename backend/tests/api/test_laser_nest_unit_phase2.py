@@ -7,7 +7,8 @@ from fastapi import status
 from sqlalchemy.orm import Session
 
 from app.core.credentials import API_TOKEN_NEST_PARENT_LINK
-from app.models.laser_nest import LaserNest
+from app.models.audit_log import AuditLog
+from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.laser_nest_part import LaserNestPart
 from app.models.part import Part
 from app.models.user import UserRole
@@ -23,10 +24,32 @@ from tests.api.test_laser_nest_parts import (
     make_user,
     row,
 )
-from tests.api.test_laser_nest_standalone import _cnc_zip, _import_standalone_wo, _standalone_import
+from tests.api.test_laser_nest_standalone import _cnc_zip, _import_standalone_wo, _standalone_import, _wo_import
 from tests.api.test_laser_nest_units import _standalone_nest, _tag_nest
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
+
+
+def _listed_nest_ids(payload: dict) -> set:
+    ids = set()
+    for row in payload["items"]:
+        ids.add(row["laser_nest_id"])
+        ids.update(program["laser_nest_id"] for program in row.get("programs") or [])
+    return ids
+
+
+def _live_nests_on_wo(db: Session, work_order_id: int) -> list:
+    return (
+        db.query(LaserNest)
+        .join(WorkOrderOperation, WorkOrderOperation.id == LaserNest.work_order_operation_id)
+        .filter(
+            WorkOrderOperation.work_order_id == work_order_id,
+            LaserNest.company_id == COMPANY_A,
+            LaserNest.is_deleted.is_(False),
+        )
+        .order_by(LaserNest.id)
+        .all()
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +78,7 @@ def test_office_can_set_and_clear_nest_unit(client, db_session: Session):
 
     listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
     assert listed.status_code == status.HTTP_200_OK, listed.text
-    assert nest.id in {row["laser_nest_id"] for row in listed.json()["items"]}
+    assert nest.id in _listed_nest_ids(listed.json())
 
     tagged = client.post(
         f"/api/v1/laser-nests/{nest.id}/unit",
@@ -68,7 +91,7 @@ def test_office_can_set_and_clear_nest_unit(client, db_session: Session):
     assert nest.unit_part_id == unit.part.id
 
     listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
-    assert nest.id not in {row["laser_nest_id"] for row in listed.json()["items"]}
+    assert nest.id not in _listed_nest_ids(listed.json())
 
     cleared = client.post(
         f"/api/v1/laser-nests/{nest.id}/unit",
@@ -171,7 +194,7 @@ def test_office_clear_on_laser_child_stays_cleared(client, db_session: Session):
     assert nest_payloads
     assert all(payload["nest_units"] == [] for payload in nest_payloads)
     listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
-    assert nest.id in {row["laser_nest_id"] for row in listed.json()["items"]}
+    assert nest.id in _listed_nest_ids(listed.json())
 
 
 def test_parts_edit_does_not_overwrite_office_tag(client, db_session: Session):
@@ -484,3 +507,140 @@ def test_api_token_cannot_standalone_import_with_parent(client, db_session: Sess
     )
     assert allowed.status_code == status.HTTP_200_OK, allowed.text
     assert allowed.json()["child_work_order"]["parent_work_order_id"] is None
+
+
+def test_no_assembly_worklist_groups_by_laser_work_order(client, db_session: Session):
+    admin = make_user(db_session)
+    work_center = make_laser_work_center(db_session, COMPANY_A)
+    first = _import_standalone_wo(client, db_session, admin, work_center)
+    second = _import_standalone_wo(client, db_session, admin, work_center)
+
+    listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    body = listed.json()
+    jobs = {row["work_order_id"]: row for row in body["items"]}
+    assert first["id"] in jobs and second["id"] in jobs
+    assert body["total"] == len(body["items"])
+    first_row = jobs[first["id"]]
+    first_nests = _live_nests_on_wo(db_session, first["id"])
+    assert first_row["nest_count"] == len(first_nests) >= 2
+    assert first_row["untagged_count"] == first_row["nest_count"]
+    assert first_row["total_planned_runs"] == sum(nest.planned_runs for nest in first_nests)
+    assert {program["laser_nest_id"] for program in first_row["programs"]} == {nest.id for nest in first_nests}
+    assert first_row["sheet_summary"]
+
+
+def test_set_unit_tags_every_live_nest_on_the_laser_work_order(client, db_session: Session):
+    admin = make_user(db_session)
+    unit = Unit(db_session)
+    child, nest = _standalone_nest(client, db_session, admin)
+    siblings = _live_nests_on_wo(db_session, child["id"])
+    assert len(siblings) >= 2
+
+    tagged = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": unit.part.id},
+    )
+    assert tagged.status_code == status.HTTP_200_OK, tagged.text
+    db_session.expire_all()
+    siblings = _live_nests_on_wo(db_session, child["id"])
+    assert {row.unit_part_id for row in siblings} == {unit.part.id}
+    assert all(row.unit_assembly_cleared is False for row in siblings)
+    package = (
+        db_session.query(LaserNestPackage)
+        .filter(LaserNestPackage.child_work_order_id == child["id"], LaserNestPackage.company_id == COMPANY_A)
+        .one()
+    )
+    assert package.unit_part_id == unit.part.id
+    detail = client.get(f"/api/v1/work-orders/{child['id']}", headers=headers_for(admin))
+    assert detail.status_code == status.HTTP_200_OK, detail.text
+    assert detail.json()["nest_units"][0]["part_id"] == unit.part.id
+    listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
+    assert child["id"] not in {row["work_order_id"] for row in listed.json()["items"]}
+    audits = (
+        db_session.query(AuditLog)
+        .filter(AuditLog.resource_type == "laser_nest", AuditLog.resource_id.in_([row.id for row in siblings]))
+        .all()
+    )
+    tagged_ids = {
+        row.resource_id
+        for row in audits
+        if (row.extra_data or {}).get("source") == "nest_unit"
+        and (row.extra_data or {}).get("scope") == "laser_work_order"
+    }
+    assert tagged_ids == {row.id for row in siblings}
+
+
+def test_clear_unit_clears_every_live_nest_on_the_laser_work_order(client, db_session: Session):
+    admin = make_user(db_session)
+    unit = Unit(db_session)
+    child, nest = _standalone_nest(client, db_session, admin)
+    tagged = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": unit.part.id},
+    )
+    assert tagged.status_code == status.HTTP_200_OK, tagged.text
+    cleared = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": None},
+    )
+    assert cleared.status_code == status.HTTP_200_OK, cleared.text
+    db_session.expire_all()
+    siblings = _live_nests_on_wo(db_session, child["id"])
+    assert all(row.unit_part_id is None and row.unit_assembly_cleared is True for row in siblings)
+    package = (
+        db_session.query(LaserNestPackage)
+        .filter(LaserNestPackage.child_work_order_id == child["id"], LaserNestPackage.company_id == COMPANY_A)
+        .one()
+    )
+    assert package.unit_part_id is None
+    listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
+    jobs = [row for row in listed.json()["items"] if row["work_order_id"] == child["id"]]
+    assert len(jobs) == 1
+    assert jobs[0]["untagged_count"] == len(siblings)
+
+
+def test_classic_laser_child_clear_stays_cleared_for_every_nest(client, db_session: Session):
+    admin = make_user(db_session)
+    work_center = make_laser_work_center(db_session, COMPANY_A)
+    parent = make_parent(db_session)
+    imported = _wo_import(
+        client,
+        headers_for(admin),
+        parent.id,
+        _cnc_zip("NEST-A_QTY1.nc", "NEST-B_QTY2.nc"),
+        work_center_id=work_center.id,
+    )
+    assert imported.status_code == status.HTTP_200_OK, imported.text
+    child = (
+        db_session.query(WorkOrder)
+        .filter(WorkOrder.parent_work_order_id == parent.id, WorkOrder.company_id == COMPANY_A)
+        .one()
+    )
+    nests = _live_nests_on_wo(db_session, child.id)
+    assert len(nests) >= 2
+    listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
+    assert child.id not in {row["work_order_id"] for row in listed.json()["items"]}
+
+    cleared = client.post(
+        f"/api/v1/laser-nests/{nests[0].id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": None},
+    )
+    assert cleared.status_code == status.HTTP_200_OK, cleared.text
+    db_session.expire_all()
+    nests = _live_nests_on_wo(db_session, child.id)
+    assert all(nest.unit_part_id is None and nest.unit_assembly_cleared is True for nest in nests)
+    db_session.refresh(child)
+    assert child.parent_work_order_id == parent.id
+    listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
+    jobs = [row for row in listed.json()["items"] if row["work_order_id"] == child.id]
+    assert len(jobs) == 1
+    assert jobs[0]["parent_work_order_id"] == parent.id
+    detail = client.get(f"/api/v1/work-orders/{child.id}", headers=headers_for(admin))
+    nest_payloads = [op["laser_nest"] for op in detail.json()["operations"] if op.get("laser_nest")]
+    assert nest_payloads
+    assert all(payload["nest_units"] == [] for payload in nest_payloads)

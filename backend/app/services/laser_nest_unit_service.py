@@ -5,13 +5,15 @@ edits and the office set-assembly verb keep it in sync with
 ``laser_nest_parts.unit_part_id``. ``laser_nest_packages.unit_part_id`` is the
 shared default when every live nest in the package names the same unit.
 
-Reads of ``nest_units`` prefer this column, then parts-row units, then the
-Phase 1 parent / own-part fallback.
+The office set-assembly verb tags every live nest on the nest's laser-cutting
+work order, so one job carries one assembly. Reads of ``nest_units`` prefer
+this column, then parts-row units, then the Phase 1 parent / own-part fallback.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from collections import OrderedDict
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, joinedload
@@ -70,6 +72,73 @@ def apply_nest_unit_part_id(
     sync_package_unit_part_id(db, nest.package_id, company_id)
 
 
+def _work_order_for_nest(db: Session, nest: LaserNest, company_id: int) -> Optional[WorkOrder]:
+    operation = nest.operation
+    if operation is None and nest.work_order_operation_id is not None:
+        operation = (
+            tenant_query(db, WorkOrderOperation, company_id)
+            .filter(WorkOrderOperation.id == nest.work_order_operation_id)
+            .first()
+        )
+    if operation is None:
+        return None
+    work_order = operation.work_order
+    if work_order is None:
+        work_order = tenant_query(db, WorkOrder, company_id).filter(WorkOrder.id == operation.work_order_id).first()
+    return work_order
+
+
+def live_nests_for_work_order(db: Session, company_id: int, work_order_id: int) -> List[LaserNest]:
+    """Live nests on one work order, oldest id first."""
+    return (
+        tenant_query(db, LaserNest, company_id)
+        .join(
+            WorkOrderOperation,
+            (WorkOrderOperation.id == LaserNest.work_order_operation_id)
+            & (WorkOrderOperation.company_id == company_id),
+        )
+        .options(joinedload(LaserNest.parts), joinedload(LaserNest.operation))
+        .filter(
+            WorkOrderOperation.work_order_id == work_order_id,
+            LaserNest.is_deleted == False,  # noqa: E712
+        )
+        .order_by(LaserNest.id.asc())
+        .all()
+    )
+
+
+def apply_laser_work_order_unit_part_id(
+    db: Session,
+    nest: LaserNest,
+    unit_part_id: Optional[int],
+    *,
+    company_id: int,
+) -> List[Tuple[LaserNest, Optional[int], bool]]:
+    """Tag every live nest on this nest's laser work order with one assembly.
+
+    A nest with no work order is tagged alone. Classic laser children keep
+    their parent link; the office tag is what ``nest_units`` then prefers.
+    Returns ``(nest, old_unit_part_id, old_cleared)`` for each nest written.
+    """
+    work_order = _work_order_for_nest(db, nest, company_id)
+    work_order_type = getattr(
+        getattr(work_order, "work_order_type", None), "value", getattr(work_order, "work_order_type", None)
+    )
+    if work_order is not None and work_order_type == LASER_CUTTING:
+        targets = live_nests_for_work_order(db, company_id, work_order.id)
+        if not any(target.id == nest.id for target in targets):
+            targets = [nest, *targets]
+    else:
+        targets = [nest]
+    written: List[Tuple[LaserNest, Optional[int], bool]] = []
+    for target in targets:
+        old_unit = target.unit_part_id
+        old_cleared = bool(target.unit_assembly_cleared)
+        apply_nest_unit_part_id(db, target, unit_part_id, company_id=company_id, sync_parts_rows=True)
+        written.append((target, old_unit, old_cleared))
+    return written
+
+
 def _parts_unit_ids(db: Session, nest: LaserNest, company_id: int) -> set:
     unit_ids = {
         row.unit_part_id for row in (nest.parts or []) if row.company_id == company_id and row.unit_part_id is not None
@@ -102,6 +171,8 @@ def sync_nest_unit_from_parts(db: Session, nest: LaserNest, *, company_id: int) 
 def sync_package_unit_part_id(db: Session, package_id: Optional[int], company_id: int) -> None:
     if package_id is None:
         return
+    # The nest tags this read uses may still be pending in the session.
+    db.flush()
     package = tenant_query(db, LaserNestPackage, company_id).filter(LaserNestPackage.id == package_id).first()
     if package is None:
         return
@@ -205,6 +276,39 @@ def resolve_parent_assembly_for_link(
     return parent
 
 
+def _sheet_label(nest: LaserNest) -> Optional[str]:
+    parts = [part for part in (nest.material, nest.thickness, nest.sheet_size) if part]
+    return " ".join(parts) if parts else None
+
+
+def _sheet_summary(nests: Sequence[LaserNest]) -> Optional[str]:
+    labels: List[str] = []
+    seen = set()
+    for nest in nests:
+        label = _sheet_label(nest)
+        if label and label not in seen:
+            seen.add(label)
+            labels.append(label)
+    if not labels:
+        return None
+    if len(labels) == 1:
+        return labels[0]
+    return f"{len(labels)} sheets: " + ", ".join(labels)
+
+
+def _program_payload(nest: LaserNest) -> Dict[str, Any]:
+    return {
+        "laser_nest_id": nest.id,
+        "nest_name": nest.nest_name,
+        "cnc_number": nest.cnc_number,
+        "unit_part_id": nest.unit_part_id,
+        "planned_runs": nest.planned_runs,
+        "material": nest.material,
+        "thickness": nest.thickness,
+        "sheet_size": nest.sheet_size,
+    }
+
+
 def list_nests_with_no_assembly(
     db: Session,
     company_id: int,
@@ -213,7 +317,11 @@ def list_nests_with_no_assembly(
     limit: int = 50,
     offset: int = 0,
 ) -> Dict[str, Any]:
-    """Live nests whose resolved ``nest_units`` is empty. Pure read."""
+    """Laser nest work orders that still have a live nest with empty ``nest_units``.
+
+    One row per work order. ``programs`` lists every live nest on that job.
+    Pure read. ``total`` is the number of work orders, not nests.
+    """
     query = (
         tenant_query(db, LaserNest, company_id)
         .join(
@@ -235,28 +343,38 @@ def list_nests_with_no_assembly(
         query = query.filter(WorkOrder.id == work_order_id)
     nests = query.order_by(LaserNest.id.desc()).all()
     units_by_nest = nest_units_for_nests(db, company_id, nests)
-    untagged = [nest for nest in nests if not units_by_nest.get(nest.id)]
-    total = len(untagged)
-    page = untagged[offset : offset + limit]
-    items = []
-    for nest in page:
+    untagged_ids = {nest.id for nest in nests if not units_by_nest.get(nest.id)}
+    grouped: OrderedDict[Any, List[LaserNest]] = OrderedDict()
+    work_orders: Dict[Any, Optional[WorkOrder]] = {}
+    for nest in nests:
         operation = nest.operation
         work_order = operation.work_order if operation is not None else None
-        items.append(
+        key: Any = work_order.id if work_order is not None else f"nest:{nest.id}"
+        grouped.setdefault(key, []).append(nest)
+        work_orders[key] = work_order
+    jobs = []
+    for key, job_nests in grouped.items():
+        if not any(nest.id in untagged_ids for nest in job_nests):
+            continue
+        job_nests_sorted = sorted(job_nests, key=lambda nest: nest.id)
+        representative = next(nest for nest in job_nests_sorted if nest.id in untagged_ids)
+        work_order = work_orders[key]
+        jobs.append(
             {
-                "laser_nest_id": nest.id,
-                "nest_name": nest.nest_name,
-                "cnc_number": nest.cnc_number,
+                "laser_nest_id": representative.id,
                 "work_order_id": work_order.id if work_order is not None else None,
                 "work_order_number": work_order.work_order_number if work_order is not None else None,
                 "parent_work_order_id": work_order.parent_work_order_id if work_order is not None else None,
-                "unit_part_id": nest.unit_part_id,
-                "planned_runs": nest.planned_runs,
-                "material": nest.material,
-                "thickness": nest.thickness,
+                "nest_count": len(job_nests_sorted),
+                "untagged_count": sum(1 for nest in job_nests_sorted if nest.id in untagged_ids),
+                "total_planned_runs": sum(nest.planned_runs or 0 for nest in job_nests_sorted),
+                "sheet_summary": _sheet_summary(job_nests_sorted),
+                "programs": [_program_payload(nest) for nest in job_nests_sorted],
             }
         )
-    return {"total": total, "limit": limit, "offset": offset, "items": items}
+    total = len(jobs)
+    page = jobs[offset : offset + limit]
+    return {"total": total, "limit": limit, "offset": offset, "items": page}
 
 
 def link_standalone_laser_work_order(

@@ -142,7 +142,7 @@ from app.services.laser_nest_service import (
 )
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
 from app.services.laser_nest_unit_service import (
-    apply_nest_unit_part_id,
+    apply_laser_work_order_unit_part_id,
     list_nests_with_no_assembly,
     nest_unit_payload,
 )
@@ -964,10 +964,11 @@ def list_laser_nests_with_no_assembly(
     current_user: User = Depends(_UNTIED_NEST_READ_ROLES),
     company_id: int = Depends(get_current_company_id),
 ):
-    """Live nests whose resolved assembly / unit is empty: the office tagging worklist.
+    """Laser nest work orders that still have a live nest with no assembly.
 
-    A nest is untagged when ``nest_units`` resolves to ``[]`` — no stored
-    ``unit_part_id``, no parts-row unit, and no laser-child parent / own part.
+    One row per work order. A nest is untagged when ``nest_units`` resolves to
+    ``[]`` — no stored ``unit_part_id``, no parts-row unit, and no laser-child
+    parent / own part. ``programs`` lists every live nest on the job.
     Pure read: writes nothing. Admin / Manager / Supervisor.
     """
     return list_nests_with_no_assembly(db, company_id, work_order_id=work_order_id, limit=limit, offset=offset)
@@ -1035,28 +1036,46 @@ def set_laser_nest_unit(
     company_id: int = Depends(get_current_company_id),
     audit: AuditService = Depends(get_audit_service),
 ):
-    """Set or clear the assembly / unit this nest is cutting for.
+    """Set or clear the assembly / unit for this nest's laser work order.
 
     ``unit_part_id`` null clears the tag. A live part of the active company is
-    required otherwise (404). Parts-table rows on the nest are stamped to the
-    same unit. Admin / Manager / Supervisor. Any API token is 403. The audit
-    record is required: if it cannot be written nothing is saved (503).
+    required otherwise (404). Every live nest on the same laser-cutting work
+    order is stamped to that one assembly, including parts-table rows and the
+    package header when the nests agree. A nest with no work order is tagged
+    alone. Admin / Manager / Supervisor. Any API token is 403. The audit
+    records are required: if they cannot be written nothing is saved (503).
     """
     if is_api_token_credential(current_user) or not is_interactive_person(current_user):
         raise HTTPException(status_code=403, detail=API_TOKEN_NEST_UNIT)
     assert_not_badge_only(current_user)
     nest = _load_nest(db, laser_nest_id, company_id)
-    old_unit = nest.unit_part_id
     with required_audit(db, NEST_UNIT_AUDIT_UNAVAILABLE_DETAIL):
-        apply_nest_unit_part_id(db, nest, payload.unit_part_id, company_id=company_id, sync_parts_rows=True)
-        audit.log_update(
-            resource_type="laser_nest",
-            resource_id=nest.id,
-            resource_identifier=nest.cnc_number or nest.nest_name,
-            old_values={"unit_part_id": old_unit},
-            new_values={"unit_part_id": nest.unit_part_id},
-            extra_data={"source": "nest_unit"},
+        written = apply_laser_work_order_unit_part_id(db, nest, payload.unit_part_id, company_id=company_id)
+        work_order_ids = sorted(
+            {
+                target.operation.work_order_id
+                for target, _old_unit, _old_cleared in written
+                if target.operation is not None and target.operation.work_order_id is not None
+            }
         )
+        for target, old_unit, old_cleared in written:
+            audit.log_update(
+                resource_type="laser_nest",
+                resource_id=target.id,
+                resource_identifier=target.cnc_number or target.nest_name,
+                old_values={"unit_part_id": old_unit, "unit_assembly_cleared": old_cleared},
+                new_values={
+                    "unit_part_id": target.unit_part_id,
+                    "unit_assembly_cleared": bool(target.unit_assembly_cleared),
+                },
+                extra_data={
+                    "source": "nest_unit",
+                    "scope": "laser_work_order",
+                    "applied_from_laser_nest_id": nest.id,
+                    "work_order_ids": work_order_ids,
+                    "laser_nest_ids": [item.id for item, _old, _cleared in written],
+                },
+            )
         db.commit()
     db.refresh(nest)
     payload_units = nest_unit_payload(db, company_id, nest)

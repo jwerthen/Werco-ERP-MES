@@ -705,11 +705,10 @@ const HEADER_TERMINAL_STATUSES = ['complete', 'closed', 'cancelled'];
 function workOrderHeaderStatusClass(
   workOrder: { status: string; due_date?: string | null },
   unresolvedBlockers: number,
-  blockersUnverified: boolean,
+  blockersUnverified: boolean
 ): string {
   const terminal = HEADER_TERMINAL_STATUSES.includes(workOrder.status);
-  const overdue =
-    Boolean(workOrder.due_date) && !terminal && isDateBeforeTodayInCentral(workOrder.due_date as string);
+  const overdue = Boolean(workOrder.due_date) && !terminal && isDateBeforeTodayInCentral(workOrder.due_date as string);
   if (overdue) return 'border border-fd-red/40 bg-fd-red/15 text-fd-red';
   if (workOrder.status === 'on_hold' || (!terminal && (unresolvedBlockers > 0 || blockersUnverified))) {
     return 'border border-fd-amber/40 bg-fd-amber/15 text-fd-amber';
@@ -3097,7 +3096,11 @@ export default function WorkOrderDetail() {
                   setAssemblyPick(nest.nest_units?.[0] ? String(nest.nest_units[0].part_id) : '');
                   void api
                     .getParts({ part_type: 'assembly', active_only: true, limit: 500 })
-                    .then(parts => setAssemblyParts(parts.map(part => ({ id: part.id, part_number: part.part_number, name: part.name }))))
+                    .then(parts =>
+                      setAssemblyParts(
+                        parts.map(part => ({ id: part.id, part_number: part.part_number, name: part.name }))
+                      )
+                    )
                     .catch(() => setAssemblyParts([]));
                 }}
                 className="btn-secondary btn-sm flex items-center gap-1"
@@ -3163,6 +3166,31 @@ export default function WorkOrderDetail() {
                   <PlusIcon className="h-4 w-4" />
                   Add nest manually
                 </Button>
+                {workOrder.work_order_type === 'laser_cutting' && laserNests.length > 0 && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    data-testid="set-work-order-assembly"
+                    className="whitespace-nowrap"
+                    onClick={() => {
+                      const nest = laserNests[0].nest;
+                      setAssemblyNest(nest);
+                      const unitId = workOrder.nest_units?.[0]?.part_id ?? nest.nest_units?.[0]?.part_id;
+                      setAssemblyPick(unitId ? String(unitId) : '');
+                      void api
+                        .getParts({ part_type: 'assembly', active_only: true, limit: 500 })
+                        .then(parts =>
+                          setAssemblyParts(
+                            parts.map(part => ({ id: part.id, part_number: part.part_number, name: part.name }))
+                          )
+                        )
+                        .catch(() => setAssemblyParts([]));
+                    }}
+                  >
+                    Set assembly
+                  </Button>
+                )}
               </>
             )}
           </div>
@@ -3250,7 +3278,7 @@ export default function WorkOrderDetail() {
                 className={`inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium capitalize ${workOrderHeaderStatusClass(
                   workOrder,
                   blockers.filter(item => item.status === 'open' || item.status === 'acknowledged').length,
-                  secondaryErrors.blockers,
+                  secondaryErrors.blockers
                 )}`}
               >
                 {workOrder.status.replace('_', ' ')}
@@ -3346,17 +3374,17 @@ export default function WorkOrderDetail() {
           {CURRENT_WORK_ORDER_STATUSES.includes(workOrder.status) &&
             canStartWorkOrder &&
             workOrderLooksUnstarted(workOrder) && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => setReturnToDraftOpen(true)}
-              className="flex items-center"
-            >
-              <ArrowUturnLeftIcon className="h-5 w-5 mr-2" aria-hidden="true" />
-              Return to Draft
-            </Button>
-          )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setReturnToDraftOpen(true)}
+                className="flex items-center"
+              >
+                <ArrowUturnLeftIcon className="h-5 w-5 mr-2" aria-hidden="true" />
+                Return to Draft
+              </Button>
+            )}
           {workOrder.status === 'in_progress' && (
             <Button
               onClick={handleComplete}
@@ -3388,13 +3416,23 @@ export default function WorkOrderDetail() {
               (canCorrectRecordedWork && workOrder.status === 'in_progress')) &&
             workOrder.part_id != null &&
             workOrder.work_order_type !== 'laser_cutting' && (
-              <Button variant="secondary" size="sm" onClick={() => setChangePartOpen(true)} className="flex items-center">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setChangePartOpen(true)}
+                className="flex items-center"
+              >
                 <ArrowsRightLeftIcon className="h-5 w-5 mr-2" aria-hidden="true" />
                 Change part
               </Button>
             )}
           {canSaveAsTemplate && (
-            <Button variant="secondary" size="sm" onClick={() => setSaveTemplateOpen(true)} className="flex items-center">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setSaveTemplateOpen(true)}
+              className="flex items-center"
+            >
               <BookmarkSquareIcon className="h-5 w-5 mr-2" aria-hidden="true" />
               Save as template
             </Button>
@@ -4990,6 +5028,9 @@ export default function WorkOrderDetail() {
           re-reads the page — see handleConfirmResume. */}
       <Modal open={assemblyNest != null} onClose={() => setAssemblyNest(null)} size="md">
         <h3 className="text-lg font-semibold">Set assembly</h3>
+        <p className="mt-1 text-sm text-fd-mute">
+          This assembly is saved on every live nest of this laser work order, including the package tag.
+        </p>
         <div className="mt-4">
           <FormField label="Assembly / unit">
             {({ id }) => (
@@ -5022,7 +5063,7 @@ export default function WorkOrderDetail() {
               void api
                 .setLaserNestUnit(assemblyNest.id, assemblyPick ? Number(assemblyPick) : null)
                 .then(async () => {
-                  showToast('success', 'Assembly saved.');
+                  showToast('success', 'Assembly saved for this laser work order.');
                   setAssemblyNest(null);
                   await loadWorkOrder();
                 })
