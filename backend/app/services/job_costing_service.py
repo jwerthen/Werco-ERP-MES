@@ -118,7 +118,7 @@ def recompute_from_time_entries(
     )
     # G5-A opt-in: when REQUIRE_APPROVED_LABOR_FOR_COST is ON, exclude un-approved
     # labor from cost. Default OFF -> no extra predicate -> byte-identical to before.
-    if is_approved_labor_required(company_id):
+    if is_approved_labor_required(company_id, db=db):
         te_query = te_query.filter(TimeEntry.approved.isnot(None))
     time_entries = te_query.all()
 

@@ -706,7 +706,7 @@ class ReportBuilderService:
         """
         if request.data_source != ReportDataSource.WORK_ORDERS:
             return None
-        if is_labor_cost_rollup_enabled(company_id):
+        if is_labor_cost_rollup_enabled(company_id, db=self.db):
             return None
         selected = {col.field for col in request.columns}
         not_tracked = [f for f in LABOR_DERIVED_WORK_ORDER_FIELDS if f in selected]

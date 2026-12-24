@@ -2,8 +2,8 @@
 
 `backend/app/mcp/` turns the FastAPI application's own OpenAPI document into an MCP tool catalog
 and dispatches every tool call back through the real routers, as the calling user. An agent
-(Cursor, Claude Code, a chat bot) gets **853 tools** — 16 hand-written *convenience* tools plus
-**837 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
+(Cursor, Claude Code, a chat bot) gets **854 tools** — 16 hand-written *convenience* tools plus
+**838 generated** ones — and every one of them is exactly as powerful, and exactly as restricted,
 as the same request from the web app. A **read-only** API token is shown fewer tools, and an
 **AI-external** one fewer still (§4.1, §4.2).
 
@@ -523,11 +523,20 @@ joined `EXCLUDED_OPERATIONS` (§6.1, `catalog.LASER_NEST_UNIT_OPERATIONS`). No e
 shadowed (847 tools). The new read joins the read-only catalog (8 convenience + **341** generated).
 See [API.md → Laser Nests](API.md#laser-nests).
 
+**Re-checked on 2026-12-22 after per-company feature flags** (migration 159): one generated
+read was added — `GET /companies/me/feature-flags` — and the Admin write
+(`PUT /companies/me/feature-flags/{flag_key}`) joined `EXCLUDED_OPERATIONS` (§6.1,
+`catalog.FEATURE_FLAG_OPERATIONS`). No existing name shifted
+(`--print-catalog` and `--print-catalog --read-only`): 16 convenience + **832** generated, 17
+shadowed (848 tools). The new read sits under `Company Management`, which the read-only deny
+list carries, so the read-only catalog is unchanged at 8 convenience + **341** generated.
+See [API.md → Company (self-service)](API.md#company-self-service).
+
 **Re-checked on 2026-12-22 after Flow Cockpit**: one Work Orders read, `get_flow_cockpit`
 (`GET /work-orders/flow-cockpit`; stale drafts, late-risk, and KPI counts, a pure read that never
 reconciles), was added, and the two bulk draft writes (`POST /work-orders/bulk-cancel`,
 `POST /work-orders/bulk-archive`) joined `EXCLUDED_OPERATIONS` (§6.1). No existing name shifted:
-16 convenience + **832** generated, 17 shadowed (848 tools). The new read joins the read-only
+16 convenience + **833** generated, 17 shadowed (849 tools). The new read joins the read-only
 catalog (8 convenience + **342** generated). It is not on the AI-external allowlist. See
 [API.md → Work Orders](API.md#work-orders) → "Flow Cockpit".
 
@@ -541,6 +550,14 @@ catalog (8 convenience + **342** generated). It is not on the AI-external allowl
 shadowed (853 tools). The two Andon reads join the read-only catalog (8 convenience +
 **344** generated). `update_andon_always_notify` carries the denied `Admin Settings` tag, so it
 stays off the read-only catalog. See [API.md](API.md) → Andon.
+
+**Re-checked on 2026-12-22 after merging one-tap Andon onto per-company feature flags**
+(migration 159): the feature-flag read `GET /companies/me/feature-flags` is the one generated
+tool this branch adds on top of Andon, and the Admin write stays in `EXCLUDED_OPERATIONS`.
+No existing name shifted (`--print-catalog` and `--print-catalog --read-only`): 16 convenience +
+**838** generated, 17 shadowed (854 tools). The feature-flag read sits under `Company Management`,
+which the read-only deny list carries, so the read-only catalog stays 8 convenience +
+**344** generated. See [API.md → Company (self-service)](API.md#company-self-service).
 
 Generated names are derived, not curated — re-run the command after changing a router before
 quoting a name in a prompt.
@@ -1247,7 +1264,7 @@ pages are `frontend/src/pages/*.tsx`; routes are from `frontend/src/App.tsx`.
 | `VisitorSignIn` (`/visitor-signin`) | Visitor Logs | `sign_in`, `sign_out` (under the caller's own role; the tablet's shared-PIN station login is unauthenticated plumbing and is not a tool) |
 | `AdminSettings` (`/admin/settings`) | Admin Settings, Users, Production Calendar, Company Management | `list_work_center_rates`, `update_work_center_rate`, `list_work_center_types_admin`, `update_work_center_types_admin`, `get_email_recipients`, `update_email_recipients`, `get_role_permissions`, `update_role_permissions`, `get_audit_log`, `list_users`; System Health tab: `get_system_health` (Admin only, read-only); Production Calendar tab: `get_production_calendar`, `save_production_calendar_document` (Admin only), `sync_working_calendars_from_shifts` (dry run by default; Admin / Manager / Supervisor), `resolve_production_moment` (which production day and shift an instant belongs to); Employee ID Sign-in tab: `get_my_company` reads the policy, but **turning it on or off is not a tool** (`PUT /companies/me/floor-pin-policy` is in `EXCLUDED_OPERATIONS`, §6.1, and refuses **403** to every API token) |
 | `PlatformOverview` (`/platform`) | Platform Administration | `platform_overview`, `list_companies`, `company_dashboard`, `browse_company_users` (platform admins only — the route decides) |
-| Company settings (Admin Settings → AI / SMS privacy tabs; there is no company self-registration page) | Company Management | `get_my_company`, `update_my_company` — **the AI and SMS egress kill switches are not tools**: `PUT /companies/me/ai-egress` and `PUT /companies/me/sms-egress` are in `EXCLUDED_OPERATIONS` (§6.1) and refuse **403** to every API token, as do the carrier and label-print switches' profile writes (`PUT /admin/settings/shipping-profile`, `PUT /receiving/print-profile`; their `get_shipping_profile` / `get_print_profile` reads stay tools) |
+| Company settings (Admin Settings → AI / SMS privacy tabs; there is no company self-registration page) | Company Management | `get_my_company`, `update_my_company`, `get_my_company_feature_flags` — **the AI and SMS egress kill switches are not tools**: `PUT /companies/me/ai-egress` and `PUT /companies/me/sms-egress` are in `EXCLUDED_OPERATIONS` (§6.1) and refuse **403** to every API token, as do the carrier and label-print switches' profile writes (`PUT /admin/settings/shipping-profile`, `PUT /receiving/print-profile`; their `get_shipping_profile` / `get_print_profile` reads stay tools). **Turning a per-company feature flag on or off is not a tool** (`PUT /companies/me/feature-flags/{flag_key}` is in `EXCLUDED_OPERATIONS`, §6.1, and refuses **403** to every API token); the flag list stays a tool |
 | `ApiTokens` (`/admin/api-tokens`) | API Tokens | `create_api_token`, `list_api_tokens`, `revoke_api_token` (Admin only; a call authenticated **by** an API token gets the route's 403 fence — §4) |
 | `Login` (`/login`), `Register` (`/register`) | Authentication | *No tool* — excluded on purpose; identity comes from the JWT (§4) |
 | `NotFound`, `Unauthorized` | — | No API calls |
@@ -1348,6 +1365,13 @@ minus two further, named sets:
     reads stay tools: `list_users` carries each user's PIN state (never the PIN) and
     `get_my_company` the policy. See
     [API.md → Badge sign-on and the floor PIN](API.md#badge-sign-on-and-the-floor-pin-as9100d-852).
+  - The **per-company feature-flag write** (`catalog.FEATURE_FLAG_OPERATIONS`; migration 159):
+    `PUT /companies/me/feature-flags/{flag_key}`. Turning labor-cost rollup or the approved-labor
+    cost filter on or off changes what the shop treats as cost truth, so it is a person's judgment.
+    The route refuses every API token **403** (`app.core.credentials.API_TOKEN_FEATURE_FLAG`), and
+    the exclusion closes the door a person's own JWT would leave open. The read stays a tool:
+    `get_my_company_feature_flags`. See
+    [API.md → Company (self-service)](API.md#company-self-service).
   - The two **document-access writes** (`catalog.DOCUMENT_ACCESS_OPERATIONS`; AS9100D 7.5.3.1,
     migration 131): `POST /documents/{document_id}/access-level` and
     `PUT /users/{user_id}/export-authorization`. Deciding who may open a controlled document is a

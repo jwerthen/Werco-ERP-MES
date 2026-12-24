@@ -1054,7 +1054,7 @@ def apply_clock_out(
             if (
                 plan.applied
                 and work_order.status == WorkOrderStatus.COMPLETE
-                and is_labor_cost_rollup_enabled(company_id)
+                and is_labor_cost_rollup_enabled(company_id, db=db)
             ):
                 actual_cost_before = float(work_order.actual_cost or 0)
                 compute_and_store_actual_cost(db, work_order, company_id)

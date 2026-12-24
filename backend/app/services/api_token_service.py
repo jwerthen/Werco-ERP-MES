@@ -148,7 +148,9 @@ def check_api_token(db: Session, token: str, *, now: Optional[datetime] = None) 
     if (claims.get(AI_EXTERNAL_CLAIM) is True) != bool(record.ai_external):
         return None
 
-    user = db.query(User).filter(User.id == record.user_id).first()
+    from app.services.auth_user_cache import load_user_for_auth
+
+    user = load_user_for_auth(db, record.user_id)
     if user is None or user.company_id != record.company_id:
         return None
     if is_platform_principal(user):

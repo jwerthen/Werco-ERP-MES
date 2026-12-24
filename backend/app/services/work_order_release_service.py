@@ -167,7 +167,7 @@ def apply_work_order_release(db: Session, *, work_order: WorkOrder, company_id: 
     # material (best-effort). Gated behind the same OPT-IN flag so a flag-OFF shop sees
     # the pre-Batch-7 behavior (estimated_cost stays at its default). Best-effort: an
     # estimate failure must never block a release.
-    if is_labor_cost_rollup_enabled(company_id):
+    if is_labor_cost_rollup_enabled(company_id, db=db):
         try:
             compute_and_store_estimated_cost(db, work_order, company_id)
         except Exception:  # pragma: no cover - an estimate must never fail a release

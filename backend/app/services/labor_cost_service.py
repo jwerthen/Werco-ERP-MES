@@ -34,31 +34,31 @@ from app.core.config import settings
 from app.models.work_center import WorkCenter
 
 
-def is_labor_cost_rollup_enabled(company_id: Optional[int] = None) -> bool:
+def is_labor_cost_rollup_enabled(company_id: Optional[int] = None, db: Optional[Session] = None) -> bool:
     """Whether completion should auto-populate actual hours/cost + sync JobCost.
 
-    OPT-IN, default OFF (Batch 7 product decision). Currently a GLOBAL setting
-    (``settings.LABOR_COST_ROLLUP_ENABLED``) because the Company model has no
-    per-company settings/feature-flags column yet. ``company_id`` is accepted now so
-    callers don't have to change when this becomes a per-company flag -- this is the
-    single chokepoint to repoint at a Company settings field later (see the TODO on
-    ``LABOR_COST_ROLLUP_ENABLED`` in ``app/core/config.py``).
+    OPT-IN, default OFF (Batch 7 product decision). ``company_id`` resolves the
+    per-company override in ``company_feature_flags`` (migration 159); a missing
+    row keeps ``settings.LABOR_COST_ROLLUP_ENABLED``. Omitting ``company_id``
+    keeps the install-wide default so a caller that has not threaded a tenant
+    cannot accidentally enable rollup for everyone. A cache miss reads through
+    ``db`` (the request session) and never opens a second ``SessionLocal``.
     """
-    return bool(settings.LABOR_COST_ROLLUP_ENABLED)
+    from app.services.feature_flag_service import FLAG_LABOR_COST_ROLLUP, is_enabled
+
+    return is_enabled(company_id, FLAG_LABOR_COST_ROLLUP, db=db)
 
 
-def is_approved_labor_required(company_id: Optional[int] = None) -> bool:
+def is_approved_labor_required(company_id: Optional[int] = None, db: Optional[Session] = None) -> bool:
     """Whether labor-cost legs may count ONLY supervisor-approved TimeEntries (G5-A).
 
     OPT-IN, default OFF (so the labor-cost legs are byte-identical to pre-flag behavior
-    when this is OFF). Currently a GLOBAL setting
-    (``settings.REQUIRE_APPROVED_LABOR_FOR_COST``) for the same reason
-    ``is_labor_cost_rollup_enabled`` is global (the Company model has no per-company
-    settings column yet). ``company_id`` is accepted now so callers don't change when
-    this becomes a per-company flag -- this is the single chokepoint to repoint at a
-    Company settings field later, alongside ``is_labor_cost_rollup_enabled``.
+    when this is OFF). Resolved per company the same way as
+    ``is_labor_cost_rollup_enabled``.
     """
-    return bool(settings.REQUIRE_APPROVED_LABOR_FOR_COST)
+    from app.services.feature_flag_service import FLAG_REQUIRE_APPROVED_LABOR, is_enabled
+
+    return is_enabled(company_id, FLAG_REQUIRE_APPROVED_LABOR, db=db)
 
 
 def resolve_labor_rate(db: Session, company_id: int, work_center_id: Optional[int]) -> float:

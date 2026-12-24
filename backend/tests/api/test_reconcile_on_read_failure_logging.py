@@ -26,6 +26,7 @@ from typing import Callable
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import app.api.endpoints.shop_floor as sf_module
@@ -152,6 +153,7 @@ def test_each_reconcile_leg_logs_and_reports_its_failure_without_raising(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     sentry_spy: _SentrySpy,
+    db_session: Session,
 ):
     """All twelve blocks: absorbed (no raise), one ERROR record with the traceback and
     the reconcile's ids, one Sentry event tagged with the step and company."""
@@ -159,8 +161,9 @@ def test_each_reconcile_leg_logs_and_reports_its_failure_without_raising(
     patched_name, call_leg = LEGS[step]
     monkeypatch.setattr(module, patched_name, _Boom)
     user = SimpleNamespace(id=USER_ID)
-    # The leg fails before it touches the session; a bare sentinel proves that.
-    db = object()
+    # Cost rollup resolves the per-company flag through the request session before
+    # the patched AuditService raises. Other legs still fail before they touch it.
+    db = db_session if step == "cost_rollup" else object()
 
     with caplog.at_level(logging.ERROR, logger=module.__name__):
         call_leg(module, db, user, _transitions())  # must not raise
@@ -749,3 +752,39 @@ def test_a_failed_operation_inspected_emit_is_reported_and_the_sign_off_still_co
     db_session.rollback()
     db_session.expire_all()
     assert db_session.get(WorkOrderOperation, op.id).inspection_complete is True
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("router_name", ["shop_floor", "work_orders"])
+def test_reconcile_flag_read_failure_leaves_session_usable(
+    router_name: str,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A flag-table error on the cost_rollup leg must not poison the request session."""
+    module = ROUTER_MODULES[router_name]
+    admin = make_user(db_session)
+
+    def _boom(company_id, db=None):
+        db.execute(text("SELECT * FROM definitely_missing_feature_flag_table"))
+        return True
+
+    monkeypatch.setattr(module, "is_labor_cost_rollup_enabled", _boom)
+    nested = {"n": 0}
+    real_begin_nested = db_session.begin_nested
+
+    def _counting_begin_nested():
+        nested["n"] += 1
+        return real_begin_nested()
+
+    monkeypatch.setattr(db_session, "begin_nested", _counting_begin_nested)
+    module._apply_reconcile_cost_rollup(
+        db_session,
+        COMPANY_A,
+        admin,
+        [SimpleNamespace(id=WORK_ORDER_ID)],
+        _transitions(),
+    )
+    assert nested["n"] >= 1
+    assert db_session.execute(text("SELECT 1")).scalar() == 1
+    db_session.commit()
