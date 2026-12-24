@@ -1,6 +1,6 @@
 /**
- * Nests with no assembly — office worklist of live laser nests whose resolved
- * assembly / unit is empty. Planners tag a nest from this page.
+ * Nests with no assembly — office worklist of laser nest work orders that still
+ * have a live nest with no resolved assembly. One row per work order.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -14,30 +14,44 @@ import type { Part } from '../types';
 
 const PAGE_SIZE = 50;
 
-interface NoAssemblyNestItem {
+interface NoAssemblyProgram {
   laser_nest_id: number;
   nest_name: string;
   cnc_number: string | null;
-  work_order_id: number | null;
-  work_order_number: string | null;
-  parent_work_order_id: number | null;
   unit_part_id: number | null;
   planned_runs: number;
   material: string | null;
   thickness: string | null;
+  sheet_size: string | null;
+}
+
+interface NoAssemblyJob {
+  laser_nest_id: number;
+  work_order_id: number | null;
+  work_order_number: string | null;
+  parent_work_order_id: number | null;
+  nest_count: number;
+  untagged_count: number;
+  total_planned_runs: number;
+  sheet_summary: string | null;
+  programs: NoAssemblyProgram[];
 }
 
 interface NoAssemblyNestListResponse {
   total: number;
   limit: number;
   offset: number;
-  items: NoAssemblyNestItem[];
+  items: NoAssemblyJob[];
 }
 
 function positiveInt(value: string | null): number | null {
   if (!value || !/^\d+$/.test(value)) return null;
   const parsed = Number(value);
   return parsed > 0 ? parsed : null;
+}
+
+function programLabel(program: NoAssemblyProgram): string {
+  return program.cnc_number ? `CNC# ${program.cnc_number}` : program.nest_name;
 }
 
 export default function NestsWithNoAssembly() {
@@ -123,13 +137,18 @@ export default function NestsWithNoAssembly() {
   );
 
   const assign = useCallback(
-    async (row: NoAssemblyNestItem) => {
+    async (row: NoAssemblyJob) => {
       const unitPartId = Number(picks[row.laser_nest_id]);
       if (!unitPartId || pendingId != null) return;
       setPendingId(row.laser_nest_id);
       try {
         await api.setLaserNestUnit(row.laser_nest_id, unitPartId);
-        showToast('success', `Assembly tagged on ${row.cnc_number || row.nest_name}.`);
+        showToast(
+          'success',
+          `Assembly tagged on ${row.work_order_number || 'this laser work order'} (${row.nest_count} program${
+            row.nest_count === 1 ? '' : 's'
+          }).`
+        );
         await load();
       } catch (err) {
         showToast('error', apiErrorDetail(err, 'The assembly could not be saved.'));
@@ -140,7 +159,7 @@ export default function NestsWithNoAssembly() {
     [picks, pendingId, load, showToast]
   );
 
-  const columns: Array<DataTableColumn<NoAssemblyNestItem>> = [
+  const columns: Array<DataTableColumn<NoAssemblyJob>> = [
     {
       key: 'job',
       header: 'Job',
@@ -155,22 +174,32 @@ export default function NestsWithNoAssembly() {
         ),
     },
     {
-      key: 'program',
-      header: 'Program',
-      accessor: row => row.cnc_number || row.nest_name,
+      key: 'programs',
+      header: 'Programs',
+      accessor: row => row.nest_count,
       render: row => (
-        <span className="font-mono text-sm text-fd-ink">{row.cnc_number ? `CNC# ${row.cnc_number}` : row.nest_name}</span>
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium text-fd-ink">
+            {row.nest_count} program{row.nest_count === 1 ? '' : 's'}
+            {row.untagged_count !== row.nest_count ? ` · ${row.untagged_count} untagged` : ''}
+          </summary>
+          <ul className="mt-1 space-y-0.5 font-mono text-xs text-fd-mute">
+            {row.programs.map(program => (
+              <li key={program.laser_nest_id}>{programLabel(program)}</li>
+            ))}
+          </ul>
+        </details>
       ),
     },
     {
       key: 'sheet',
       header: 'Sheet',
-      accessor: row => [row.material, row.thickness].filter(Boolean).join(' '),
+      accessor: row => row.sheet_summary ?? '',
     },
     {
       key: 'runs',
       header: 'Runs',
-      accessor: row => row.planned_runs,
+      accessor: row => row.total_planned_runs,
     },
     {
       key: 'assembly',
@@ -179,7 +208,7 @@ export default function NestsWithNoAssembly() {
       render: row => (
         <span className="flex min-w-[16rem] items-center gap-2">
           <ComboBox
-            ariaLabel={`Assembly for ${row.cnc_number || row.nest_name}`}
+            ariaLabel={`Assembly for ${row.work_order_number || 'this laser work order'}`}
             options={unitOptions}
             value={picks[row.laser_nest_id] ?? ''}
             onChange={value => setPicks(previous => ({ ...previous, [row.laser_nest_id]: value }))}
@@ -202,7 +231,8 @@ export default function NestsWithNoAssembly() {
   const empty: DataTableEmpty = {
     icon: RectangleStackIcon,
     title: workOrderId ? 'No untagged nests on this job' : 'Every live nest has an assembly',
-    description: 'Nests whose Job, parts table, or parent assembly already resolve a unit do not appear here.',
+    description:
+      'Laser work orders whose Job, parts table, or parent assembly already resolve a unit do not appear here.',
   };
 
   return (
@@ -210,8 +240,8 @@ export default function NestsWithNoAssembly() {
       <div>
         <h1 className="text-2xl font-bold text-fd-ink">Nests with no assembly</h1>
         <p className="max-w-3xl text-sm text-fd-mute">
-          Live laser nests with no resolved assembly / unit. Tag a nest so the work-order list and floor screens
-          can show which assembly it is cutting for.
+          Each laser nest work order appears once. Setting the assembly tags every live program on that job so the
+          work-order list and floor screens show one assembly.
         </p>
       </div>
       {workOrderId != null && (
@@ -230,7 +260,7 @@ export default function NestsWithNoAssembly() {
         loading={loading}
         error={error ?? false}
         empty={empty}
-        rowKey={row => row.laser_nest_id}
+        rowKey={row => row.work_order_id ?? row.laser_nest_id}
         onRetry={() => void load()}
       />
       {list && list.total > PAGE_SIZE && (
@@ -244,7 +274,7 @@ export default function NestsWithNoAssembly() {
             Previous
           </button>
           <span>
-            Page {page} · {list.total} nests
+            Page {page} · {list.total} jobs
           </span>
           <button
             type="button"

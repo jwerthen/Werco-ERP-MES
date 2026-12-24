@@ -1478,7 +1478,7 @@ minus two further, named sets:
     **403** (`API_TOKEN_NEST_UNIT` / `API_TOKEN_NEST_PARENT_LINK`). Standalone import with
     `parent_work_order_id` is the same parent-link judgment and refuses every API token **403**
     (`API_TOKEN_NEST_PARENT_LINK`); `import_laser_nest_package` does not forward that field.
-    The worklist read `GET /laser-nests/no-assembly` stays a tool (`list_laser_nests_with_no_assembly`).
+    The worklist read `GET /laser-nests/no-assembly` stays a tool (`list_laser_nests_with_no_assembly`). It returns one row per laser nest work order, with the job's live programs.
   - The ten **part change-log writes** (`catalog.PART_CHANGE_JUDGMENT_OPERATIONS`, migration 142):
     `POST /part-change-log`, `POST /parts/{part_id}/change-log` (from a BOM line, with an optional
     component revision bump), `PATCH /part-change-log/{entry_id}` and `POST /part-change-log/{entry_id}/`
