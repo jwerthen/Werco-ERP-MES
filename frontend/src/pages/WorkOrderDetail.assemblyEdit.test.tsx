@@ -13,6 +13,7 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import api from '../services/api';
 import WorkOrderDetail from './WorkOrderDetail';
 import { ToastProvider } from '../components/ui';
+import { useWebSocket } from '../hooks/useWebSocket';
 import { WorkOrder } from '../types';
 import { typeInComboBox } from '../test-utils/comboBox';
 
@@ -211,5 +212,90 @@ describe('WorkOrderDetail inline assembly edit', () => {
     expect(await screen.findAllByText('WO-0042')).not.toHaveLength(0);
     expect(screen.queryByRole('button', { name: /^(Edit|Add) assembly$/ })).not.toBeInTheDocument();
     expect(screen.getAllByText('No assembly').length).toBeGreaterThan(0);
+  });
+
+  it('opens the Assembly tile editor from a nest-row Set assembly action', async () => {
+    const scrollIntoView = jest.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    renderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'More for CNC# 07348' }));
+    fireEvent.click(await screen.findByTestId('set-nest-assembly'));
+    expect(await screen.findByRole('combobox', { name: 'Assembly' })).toBeInTheDocument();
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+
+  it('hides nest-row Set assembly on a non-laser work order that still shows nests', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue(makeWorkOrder({ work_order_type: 'production' }));
+    renderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'More for CNC# 07348' }));
+    expect(await screen.findByTitle('Edit nest')).toBeInTheDocument();
+    expect(screen.queryByTestId('set-nest-assembly')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('set-work-order-assembly')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Edit|Add) assembly$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Assembly' })).not.toBeInTheDocument();
+  });
+
+  it('raises the conflict dialog when a concurrent change leaves the first unit in place', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue(
+      makeWorkOrder({
+        nest_units: [{ part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' }],
+      })
+    );
+    const input = await openAssemblyEditor('Edit assembly');
+    await pick(input, 'bracket', 'ASM-200 — Bracket assembly');
+
+    jest.useFakeTimers();
+    try {
+      mockedApi.getWorkOrder.mockResolvedValue(
+        makeWorkOrder({
+          version: 7,
+          nest_units: [
+            { part_id: 90, part_number: 'ASM-100', part_name: 'Panel assembly' },
+            { part_id: 91, part_number: 'ASM-200', part_name: 'Bracket assembly' },
+          ],
+        })
+      );
+      const options = jest.mocked(useWebSocket).mock.calls.at(-1)?.[0];
+      expect(options?.onMessage).toBeDefined();
+      await act(async () => {
+        options?.onMessage?.({ type: 'work_order_update', data: { work_order_id: 42 } }, new MessageEvent('message'));
+        await jest.advanceTimersByTimeAsync(500);
+      });
+      await clickSave();
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(mockedApi.setLaserNestUnit).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Assembly changed by someone else')).toBeInTheDocument();
+  });
+
+  it('ignores a late assembly-list failure from an earlier edit', async () => {
+    let rejectFirst: (reason?: unknown) => void = () => undefined;
+    mockedApi.getParts
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockResolvedValueOnce([
+        { id: 90, part_number: 'ASM-100', name: 'Panel assembly' },
+        { id: 91, part_number: 'ASM-200', name: 'Bracket assembly' },
+      ] as never);
+
+    renderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add assembly' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel assembly edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add assembly' }));
+    expect(await screen.findByRole('combobox', { name: 'Assembly' })).toBeInTheDocument();
+
+    await act(async () => {
+      rejectFirst(new Error('late'));
+    });
+
+    expect(screen.queryByText('Could not load assemblies.')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save assembly' })).not.toBeDisabled();
   });
 });

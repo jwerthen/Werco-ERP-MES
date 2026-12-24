@@ -59,7 +59,7 @@ import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
 import { OperationCard, operationGroupClass } from '../components/workorders/OperationCard';
 import LaserNestSummary, { laserNestSpecLine } from '../components/workorders/LaserNestSummary';
 import LaserNestCutList from '../components/laser/LaserNestCutList';
-import { formatNestUnits } from '../utils/nestUnits';
+import { formatNestUnits, nestUnitsFingerprint } from '../utils/nestUnits';
 import LaserNestRemainingStrip from '../components/laser/LaserNestRemainingStrip';
 import RoutingEditor from '../components/workorders/RoutingEditor';
 import { isOperationFinished, routingEditableWorkOrder } from '../utils/routingChange';
@@ -997,6 +997,10 @@ export default function WorkOrderDetail() {
   const [assemblyBaseline, setAssemblyBaseline] = useState('');
   const [assemblyPartsError, setAssemblyPartsError] = useState(false);
   const [savingAssembly, setSavingAssembly] = useState(false);
+  // Bumped on every start, cancel, and route change so a late getParts from an
+  // earlier edit cannot set assemblyPartsError or replace assemblyParts after a
+  // newer edit has loaded.
+  const assemblyPartsRequestRef = useRef(0);
   const [parentLinkOpen, setParentLinkOpen] = useState(false);
   const [parentLinkId, setParentLinkId] = useState('');
   const [parentLinkSaving, setParentLinkSaving] = useState(false);
@@ -1253,6 +1257,8 @@ export default function WorkOrderDetail() {
     setCustomerPoEditing(false);
     setCustomerEditing(false);
     setAssemblyEditing(false);
+    assemblyPartsRequestRef.current += 1;
+    setAssemblyPartsError(false);
     setFieldConflict(null);
     setWorkOrderDocuments([]);
     setSecondaryErrors({ materials: false, blockers: false, documents: false, documentChoices: false });
@@ -1981,35 +1987,60 @@ export default function WorkOrderDetail() {
   // Same picker + save/cancel shape as Customer. Saving calls
   // POST /laser-nests/{id}/unit on one live nest; the server stamps every live
   // nest on the job so the list, detail, floor, and no-assembly worklist agree.
-  const assemblyServerValue = workOrder?.nest_units?.[0] ? String(workOrder.nest_units[0].part_id) : '';
+  const assemblyDraftSeed = workOrder?.nest_units?.[0] ? String(workOrder.nest_units[0].part_id) : '';
+  const assemblyServerFingerprint = nestUnitsFingerprint(workOrder?.nest_units);
+  const hasLaserAssembly = (workOrder?.nest_units?.length ?? 0) > 0;
   const laserAssemblyNestId = workOrder?.operations?.find(op => op.laser_nest)?.laser_nest?.id ?? null;
   const canEditLaserAssembly =
     canManageNests && workOrder?.work_order_type === 'laser_cutting' && laserAssemblyNestId != null;
 
   const startAssemblyEdit = () => {
-    setAssemblyDraft(assemblyServerValue);
-    setAssemblyBaseline(assemblyServerValue);
+    if (!canEditLaserAssembly) return;
+    const requestId = ++assemblyPartsRequestRef.current;
+    setAssemblyDraft(assemblyDraftSeed);
+    setAssemblyBaseline(assemblyServerFingerprint);
     setAssemblyEditing(true);
     setAssemblyPartsError(false);
     api
       .getParts({ part_type: 'assembly', active_only: true, limit: 500 })
-      .then(parts =>
-        setAssemblyParts(parts.map(part => ({ id: part.id, part_number: part.part_number, name: part.name })))
-      )
-      .catch(() => setAssemblyPartsError(true));
+      .then(parts => {
+        if (requestId !== assemblyPartsRequestRef.current) return;
+        setAssemblyParts(parts.map(part => ({ id: part.id, part_number: part.part_number, name: part.name })));
+      })
+      .catch(() => {
+        if (requestId !== assemblyPartsRequestRef.current) return;
+        setAssemblyPartsError(true);
+      });
   };
+
+  const cancelAssemblyEdit = () => {
+    assemblyPartsRequestRef.current += 1;
+    setAssemblyEditing(false);
+    setAssemblyPartsError(false);
+  };
+
+  useEffect(() => {
+    if (!assemblyEditing) return;
+    // Nest rows already use scroll-mt-32 so a hash jump lands below the sticky
+    // top bar and the pinned "left to cut" strip. The Assembly tile needs the
+    // same offset: block:'nearest' treats a tile hidden under those bars as
+    // already on screen.
+    document.getElementById('wo-assembly-tile')?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    document.getElementById('wo-assembly-edit')?.focus();
+  }, [assemblyEditing, assemblyPartsError]);
 
   const assemblyOptions = useMemo(() => {
     const options = assemblyParts.map(part => ({
       value: String(part.id),
       label: `${part.part_number} — ${part.name}`,
     }));
-    const current = workOrder?.nest_units?.[0];
-    if (current && !options.some(option => option.value === String(current.part_id))) {
-      options.unshift({
-        value: String(current.part_id),
-        label: `${current.part_number} — ${current.part_name}`,
-      });
+    for (const current of workOrder?.nest_units ?? []) {
+      if (!options.some(option => option.value === String(current.part_id))) {
+        options.unshift({
+          value: String(current.part_id),
+          label: `${current.part_number} — ${current.part_name}`,
+        });
+      }
     }
     return options;
   }, [assemblyParts, workOrder?.nest_units]);
@@ -2035,10 +2066,10 @@ export default function WorkOrderDetail() {
 
   const handleAssemblySave = async () => {
     if (!workOrder || savingAssembly) return;
-    if (assemblyServerValue !== assemblyBaseline) {
+    if (assemblyServerFingerprint !== assemblyBaseline) {
       setFieldConflict({
         kind: 'assembly_unit',
-        assembly_unit: assemblyServerValue,
+        assembly_unit: assemblyServerFingerprint,
         fields: 'assembly',
       });
       return;
@@ -3169,15 +3200,17 @@ export default function WorkOrderDetail() {
                 <PencilSquareIcon className="h-4 w-4" />
                 Edit
               </button>
-              <button
-                type="button"
-                onClick={() => startAssemblyEdit()}
-                className="btn-secondary btn-sm flex items-center gap-1"
-                title="Set assembly"
-                data-testid="set-nest-assembly"
-              >
-                Set assembly
-              </button>
+              {canEditLaserAssembly && (
+                <button
+                  type="button"
+                  onClick={() => startAssemblyEdit()}
+                  className="btn-secondary btn-sm flex items-center gap-1"
+                  title="Set assembly"
+                  data-testid="set-nest-assembly"
+                >
+                  Set assembly
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleDeleteNest(nest)}
@@ -3244,7 +3277,7 @@ export default function WorkOrderDetail() {
                     className="whitespace-nowrap"
                     onClick={() => startAssemblyEdit()}
                   >
-                    {assemblyServerValue ? 'Change assembly' : 'Set assembly'}
+                    {hasLaserAssembly ? 'Change assembly' : 'Set assembly'}
                   </Button>
                 )}
               </>
@@ -3850,68 +3883,70 @@ export default function WorkOrderDetail() {
           }
         />
         {workOrder.work_order_type === 'laser_cutting' && laserAssemblyNestId != null && (
-          <MiniStat
-            icon={CubeIcon}
-            iconBg="bg-fd-blue/15"
-            iconColor="text-fd-blue"
-            label="Assembly"
-            value={
-              assemblyEditing ? (
-                <span className="flex flex-col gap-1">
-                  <span className="flex justify-end gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void handleAssemblySave()}
-                      disabled={savingAssembly || assemblyPartsError}
-                      aria-label="Save assembly"
-                      className="text-fd-green hover:text-fd-green/80 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <CheckIcon className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAssemblyEditing(false)}
-                      disabled={savingAssembly}
-                      aria-label="Cancel assembly edit"
-                      className="text-fd-mute hover:text-fd-red disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <XMarkIcon className="h-4 w-4" />
-                    </button>
+          <div id="wo-assembly-tile" data-testid="wo-assembly-tile" className="h-full min-w-0 scroll-mt-32">
+            <MiniStat
+              icon={CubeIcon}
+              iconBg="bg-fd-blue/15"
+              iconColor="text-fd-blue"
+              label="Assembly"
+              value={
+                assemblyEditing ? (
+                  <span className="flex flex-col gap-1">
+                    <span className="flex justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleAssemblySave()}
+                        disabled={savingAssembly || assemblyPartsError}
+                        aria-label="Save assembly"
+                        className="text-fd-green hover:text-fd-green/80 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <CheckIcon className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelAssemblyEdit}
+                        disabled={savingAssembly}
+                        aria-label="Cancel assembly edit"
+                        className="text-fd-mute hover:text-fd-red disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <XMarkIcon className="h-4 w-4" />
+                      </button>
+                    </span>
+                    {assemblyPartsError ? (
+                      <span className="text-xs font-normal text-fd-red">Could not load assemblies.</span>
+                    ) : (
+                      <ComboBox
+                        id="wo-assembly-edit"
+                        ariaLabel="Assembly"
+                        options={assemblyOptions}
+                        value={assemblyDraft}
+                        onChange={setAssemblyDraft}
+                        emptyOptionLabel="No assembly"
+                        placeholder="Search assemblies"
+                        noResultsLabel="No matching assembly. Add it on the Parts page first."
+                        disabled={savingAssembly}
+                        className="input w-full !px-1.5 !py-0.5 !text-sm font-normal"
+                      />
+                    )}
                   </span>
-                  {assemblyPartsError ? (
-                    <span className="text-xs font-normal text-fd-red">Could not load assemblies.</span>
-                  ) : (
-                    <ComboBox
-                      id="wo-assembly-edit"
-                      ariaLabel="Assembly"
-                      options={assemblyOptions}
-                      value={assemblyDraft}
-                      onChange={setAssemblyDraft}
-                      emptyOptionLabel="No assembly"
-                      placeholder="Search assemblies"
-                      noResultsLabel="No matching assembly. Add it on the Parts page first."
-                      disabled={savingAssembly}
-                      className="input w-full !px-1.5 !py-0.5 !text-sm font-normal"
-                    />
-                  )}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5">
-                  {formatNestUnits(workOrder.nest_units)?.label || 'No assembly'}
-                  {canEditLaserAssembly && (
-                    <button
-                      type="button"
-                      onClick={startAssemblyEdit}
-                      aria-label={assemblyServerValue ? 'Edit assembly' : 'Add assembly'}
-                      className="text-fd-mute hover:text-fd-blue"
-                    >
-                      <PencilSquareIcon className="h-4 w-4" />
-                    </button>
-                  )}
-                </span>
-              )
-            }
-          />
+                ) : (
+                  <span className="inline-flex items-center gap-1.5">
+                    {formatNestUnits(workOrder.nest_units)?.label || 'No assembly'}
+                    {canEditLaserAssembly && (
+                      <button
+                        type="button"
+                        onClick={startAssemblyEdit}
+                        aria-label={hasLaserAssembly ? 'Edit assembly' : 'Add assembly'}
+                        className="text-fd-mute hover:text-fd-blue"
+                      >
+                        <PencilSquareIcon className="h-4 w-4" />
+                      </button>
+                    )}
+                  </span>
+                )
+              }
+            />
+          </div>
         )}
         <MiniStat
           icon={ClockIcon}

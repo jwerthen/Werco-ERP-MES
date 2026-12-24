@@ -31,3 +31,16 @@ export function formatNestUnits(units: NestUnit[] | null | undefined): NestUnits
 export function nestUnitsTitle(units: NestUnit[] | null | undefined): string {
   return formatNestUnits(units)?.title ?? '';
 }
+
+/**
+ * Stable identity of the job's current assembly set. Order does not matter:
+ * a concurrent retag that leaves the first unit in place still changes this
+ * key, so the editor's lost-update check cannot miss it.
+ */
+export function nestUnitsFingerprint(units: NestUnit[] | null | undefined): string {
+  return (units ?? [])
+    .map(unit => unit.part_id)
+    .slice()
+    .sort((a, b) => a - b)
+    .join(',');
+}
