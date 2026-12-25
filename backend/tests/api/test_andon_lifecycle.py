@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import app.services.notification_dispatch as dispatch
 from app.core.security import create_access_token
+from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.notification import Notification
 from app.models.operational_event import OperationalEvent
 from app.models.part import Part
@@ -72,6 +73,54 @@ def test_raise_accepts_hold_category_from_unified_kiosk_flow(client, db_session,
     assert body["title"] == "Broken insert"
     db_session.refresh(op)
     assert op.status == OperationStatus.ON_HOLD
+
+
+def test_raise_pages_laser_nest_with_500_char_note(client, db_session, test_company, operator_headers):
+    """Nest holds skip blocker creation, so raise_call files the Andon row itself.
+
+    Title is String(255); the kiosk note may be 500. Truncate the board title
+    and keep the full note, matching the non-nest hold path.
+    """
+    wo, op = _shop(db_session, test_company.id)
+    package = LaserNestPackage(
+        company_id=test_company.id,
+        child_work_order_id=wo.id,
+        package_name="PKG-ANDON-NEST",
+    )
+    db_session.add(package)
+    db_session.flush()
+    db_session.add(
+        LaserNest(
+            company_id=test_company.id,
+            package_id=package.id,
+            work_order_operation_id=op.id,
+            nest_name="NEST-ANDON-1",
+            planned_runs=2,
+        )
+    )
+    db_session.commit()
+
+    note = "N" * 500
+    response = client.post(
+        "/api/v1/shop-floor/andon/raise",
+        json={
+            "operation_id": op.id,
+            "category": "machine_down",
+            "note": note,
+            "raised_via": "kiosk",
+            "source": "kiosk",
+        },
+        headers=operator_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["title"] == note[:255]
+    db_session.refresh(op)
+    assert op.status == OperationStatus.ON_HOLD
+    blocker = db_session.query(WorkOrderBlocker).filter(WorkOrderBlocker.operation_id == op.id).one()
+    assert blocker.title == note[:255]
+    assert blocker.note == note
+    assert blocker.raised_via == "kiosk"
 
 
 def test_raise_creates_open_andon_call(client, db_session, test_company, operator_headers, operator_user):

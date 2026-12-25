@@ -238,7 +238,10 @@ class AndonService:
                 operation_id=operation.id,
                 category=WorkOrderBlockerCategory(category),
                 severity=WorkOrderBlockerSeverity.HIGH,
-                title=title,
+                # Title is String(255); the raise note may be 500. Keep the
+                # full note and truncate only the board title, same as the
+                # non-nest hold path.
+                title=title[:255],
                 note=title,
                 put_operation_on_hold=operation.status != OperationStatus.ON_HOLD,
             ),
