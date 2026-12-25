@@ -204,11 +204,12 @@ export function ComboBox({
 
   // First measure runs before the portal exists, so it can only clamp on the
   // minimum width. Remeasure once the popup is mounted and its labels have
-  // given it a real width.
+  // given it a real width. `filtered` is in the deps because a later query
+  // clear or options load can grow a nowrap label without changing `rect`.
   useLayoutEffect(() => {
     if (!open || !rect) return;
     measure();
-  }, [open, rect, measure]);
+  }, [open, rect, measure, filtered]);
 
   // Close on an outside pointer press. Both the trigger and the portaled popup
   // count as "inside" — they are far apart in the DOM but one control.

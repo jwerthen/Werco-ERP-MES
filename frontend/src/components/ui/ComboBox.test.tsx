@@ -524,6 +524,69 @@ describe('popup width', () => {
       Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
     }
   });
+
+  it('re-clamps left when clearing a search brings back a longer nowrap label', () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true });
+    const long = 'M3-100S-90S-36PF-B-HSG — Main housing assembly';
+    const box = (partial: Partial<DOMRect>): DOMRect =>
+      ({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 0,
+        right: 0,
+        width: 0,
+        height: 0,
+        toJSON: () => ({}),
+        ...partial,
+      }) as DOMRect;
+    const rectSpy = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this.getAttribute('role') === 'combobox') {
+        return box({ left: 720, width: 200, top: 80, bottom: 110, right: 920, height: 30 });
+      }
+      if (this.classList.contains('z-[70]')) {
+        const grown = (this.textContent ?? '').includes('M3-100S');
+        return box({ width: grown ? 672 : 560, height: 200 });
+      }
+      return box({});
+    });
+
+    try {
+      render(
+        <ComboBox
+          options={[
+            { value: '10', label: 'SHORT — Small housing' },
+            { value: '11', label: long },
+          ]}
+          value=""
+          onChange={jest.fn()}
+          ariaLabel="Sheet part"
+          emptyOptionLabel="Pick assembly"
+          minPopupWidth={560}
+        />
+      );
+      const input = trigger();
+      // Typing opens the list already filtered, so the first clamp sees only
+      // the short label and the 560px floor.
+      typeInComboBox(input, 'SHORT');
+      const popup = comboBoxListbox(input).parentElement as HTMLElement;
+      expect(popup.style.left).toBe('432px');
+
+      fireEvent.change(input, { target: { value: '' } });
+      expect(within(comboBoxListbox(input)).getByRole('option', { name: long })).toBeInTheDocument();
+      // Clearing the search restores the long nowrap label. Left must move
+      // from 432 to 320 or the grown popup runs past the viewport.
+      expect(popup.style.left).toBe('320px');
+      expect(Number.parseFloat(popup.style.left) + 672).toBeLessThanOrEqual(992);
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+    }
+  });
 });
 
 describe('disabled', () => {
