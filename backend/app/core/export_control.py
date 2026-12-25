@@ -268,6 +268,7 @@ AI_EXTERNAL_QUERY_PARAMS: Mapping[str, Mapping[str, Optional[FrozenSet[str]]]] =
         "item_group": _ANY,
         "active_only": _ANY,
         "include_bom_components": _ANY,
+        "top_level_only": _ANY,
         "include_deleted": _ANY,
     },
     "/parts/{part_id}": {},

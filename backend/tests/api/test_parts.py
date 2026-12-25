@@ -241,7 +241,15 @@ class TestPartsAPI:
             is_active=True,
             company_id=1,
         )
-        db_session.add_all([assembly, component])
+        nested_assembly = Part(
+            part_number="ASM-HIDE-SUB-001",
+            name="Nested Assembly",
+            part_type="assembly",
+            unit_of_measure="each",
+            is_active=True,
+            company_id=1,
+        )
+        db_session.add_all([assembly, component, nested_assembly])
         db_session.flush()
 
         bom = BOM(
@@ -258,6 +266,17 @@ class TestPartsAPI:
                 bom_id=bom.id,
                 component_part_id=component.id,
                 item_number=10,
+                quantity=1,
+                item_type="make",
+                line_type="component",
+                company_id=1,
+            )
+        )
+        db_session.add(
+            BOMItem(
+                bom_id=bom.id,
+                component_part_id=nested_assembly.id,
+                item_number=20,
                 quantity=1,
                 item_type="make",
                 line_type="component",
@@ -283,6 +302,15 @@ class TestPartsAPI:
         part_numbers = {part["part_number"] for part in response.json()}
         assert assembly.part_number in part_numbers
         assert component.part_number in part_numbers
+
+        response = client.get(
+            "/api/v1/parts/?top_level_only=true&part_type=assembly&limit=500",
+            headers=auth_headers,
+        )
+        assert response.status_code == status.HTTP_200_OK
+        part_numbers = {part["part_number"] for part in response.json()}
+        assert assembly.part_number in part_numbers
+        assert nested_assembly.part_number not in part_numbers
 
 
 @pytest.mark.api

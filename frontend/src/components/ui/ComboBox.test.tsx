@@ -455,6 +455,25 @@ describe('footer slot', () => {
   });
 });
 
+describe('popup width', () => {
+  it('keeps a long option label fully in the list instead of truncating it', () => {
+    const long = 'M3-100S-90S-36PF-B-HSG — Main housing assembly';
+    render(
+      <ComboBox
+        options={[{ value: '11', label: long }]}
+        value=""
+        onChange={jest.fn()}
+        ariaLabel="Sheet part"
+        emptyOptionLabel="Pick assembly"
+        minPopupWidth={560}
+      />
+    );
+    const list = openComboBox(trigger());
+    expect(within(list).getByRole('option', { name: long })).toHaveTextContent(long);
+    expect(within(list).getByText(long).className).not.toMatch(/truncate/);
+  });
+});
+
 describe('disabled', () => {
   it('does not open', () => {
     render(

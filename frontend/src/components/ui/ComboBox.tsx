@@ -77,6 +77,12 @@ export interface ComboBoxProps {
   footer?: React.ReactNode;
   /** Shown in place of the list when the query matches nothing. */
   noResultsLabel?: string;
+  /**
+   * Floor for the portaled popup width, in CSS pixels. The popup is at least as
+   * wide as the trigger; a table-cell picker can ask for more so a long part
+   * number is readable instead of truncated to the cell.
+   */
+  minPopupWidth?: number;
 }
 
 const OPTION_BASE = 'flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm text-fd-body';
@@ -108,6 +114,7 @@ export function ComboBox({
   ariaDescribedBy,
   footer,
   noResultsLabel = 'No matches',
+  minPopupWidth,
 }: ComboBoxProps) {
   const modalPortal = useModalPortal();
   const generatedId = useId();
@@ -117,7 +124,13 @@ export function ComboBox({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const [rect, setRect] = useState<{ top: number; left: number; width: number; flip: boolean } | null>(null);
+  const [rect, setRect] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    popupWidth: number;
+    flip: boolean;
+  } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -145,15 +158,22 @@ export function ComboBox({
     if (!el) return;
     const box = el.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
+    const maxPopup = Math.min(42 * 16, Math.max(0, window.innerWidth - 16));
+    const popupWidth = Math.min(Math.max(box.width, minPopupWidth ?? 0), maxPopup || box.width);
+    let left = box.left;
+    if (left + popupWidth > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - 8 - popupWidth);
+    }
     setRect({
       top: box.bottom,
-      left: box.left,
+      left,
       width: box.width,
+      popupWidth,
       // Flip above only when there is genuinely more room there, so the popup
       // does not jump upward for a control near the middle of a short viewport.
       flip: below < 220 && box.top > below,
     });
-  }, []);
+  }, [minPopupWidth]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -298,9 +318,9 @@ export function ComboBox({
         top: rect.flip ? undefined : rect.top,
         bottom: rect.flip ? window.innerHeight - rect.top + (inputRef.current?.offsetHeight ?? 0) : undefined,
         left: rect.left,
-        minWidth: rect.width,
+        minWidth: rect.popupWidth,
       }}
-      className="z-[70] max-w-[min(28rem,calc(100vw-1rem))] border border-fd-line-bright bg-fd-panel shadow-xl"
+      className="z-[70] max-w-[min(42rem,calc(100vw-1rem))] border border-fd-line-bright bg-fd-panel shadow-xl"
     >
       <div ref={listRef} id={listId} role="listbox" className="max-h-64 overflow-y-auto py-1">
         {filtered.length === 0 && <p className="px-3 py-2 text-sm text-fd-faint">{noResultsLabel}</p>}
@@ -338,7 +358,7 @@ export function ComboBox({
                   className={`h-3.5 w-3.5 shrink-0 text-fd-blue ${isSelected ? '' : 'invisible'}`}
                   aria-hidden="true"
                 />
-                <span className="truncate">{option.label}</span>
+                <span className="whitespace-nowrap">{option.label}</span>
                 {option.hint && <span className="ml-auto shrink-0 text-xs text-fd-faint">{option.hint}</span>}
               </button>
             </React.Fragment>

@@ -177,7 +177,12 @@ beforeEach(() => {
 describe('WorkOrderDetail inline assembly edit', () => {
   it('shows one Assembly picker on a laser nest work order and saves through the nest unit verb', async () => {
     const input = await openAssemblyEditor();
-    expect(mockedApi.getParts).toHaveBeenCalledWith({ part_type: 'assembly', active_only: true, limit: 500 });
+    expect(mockedApi.getParts).toHaveBeenCalledWith({
+      part_type: 'assembly',
+      active_only: true,
+      top_level_only: true,
+      limit: 500,
+    });
 
     await pick(input, 'panel', 'ASM-100 — Panel assembly');
     await clickSave();
@@ -350,5 +355,27 @@ describe('WorkOrderDetail inline assembly edit', () => {
 
     expect(screen.queryByText('Could not load assemblies.')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save assembly' })).not.toBeDisabled();
+  });
+
+  it('keeps an already tagged sub-assembly visible so it can be changed to a main assembly', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue(
+      makeWorkOrder({
+        nest_units: [
+          {
+            part_id: 77,
+            part_number: 'M3-80S-70S-30PF-J-DOOR-SUP-LH',
+            part_name: 'Door support LH',
+          },
+        ],
+      })
+    );
+    const input = await openAssemblyEditor('Edit assembly');
+    fireEvent.click(input);
+    expect(
+      await screen.findByRole('option', { name: 'M3-80S-70S-30PF-J-DOOR-SUP-LH — Door support LH' })
+    ).toBeInTheDocument();
+    await pick(input, 'panel', 'ASM-100 — Panel assembly');
+    await clickSave();
+    expect(mockedApi.setLaserNestUnit).toHaveBeenCalledWith(501, 90);
   });
 });

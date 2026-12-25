@@ -118,7 +118,7 @@ export default function NestsWithNoAssembly() {
 
   useEffect(() => {
     void api
-      .getParts({ part_type: 'assembly', active_only: true, limit: 500 })
+      .getParts({ part_type: 'assembly', active_only: true, top_level_only: true, limit: 500 })
       .then(setAssemblyParts)
       .catch(() => setAssemblyParts([]));
   }, []);
@@ -206,17 +206,21 @@ export default function NestsWithNoAssembly() {
       header: 'Assembly',
       accessor: () => '',
       render: row => (
-        <span className="flex min-w-[16rem] items-center gap-2">
+        <span className="flex min-w-[28rem] items-center gap-2">
           <ComboBox
             ariaLabel={`Assembly for ${row.work_order_number || 'this laser work order'}`}
             options={unitOptions}
             value={picks[row.laser_nest_id] ?? ''}
             onChange={value => setPicks(previous => ({ ...previous, [row.laser_nest_id]: value }))}
             emptyOptionLabel="Pick assembly"
-            placeholder="Pick assembly"
+            placeholder="Search assemblies"
+            noResultsLabel="No matching main assembly."
+            minPopupWidth={560}
+            className="min-w-[22rem]"
           />
           <LoadingButton
             type="button"
+            className="whitespace-nowrap"
             loading={pendingId === row.laser_nest_id}
             disabled={!picks[row.laser_nest_id]}
             onClick={() => void assign(row)}
@@ -241,7 +245,8 @@ export default function NestsWithNoAssembly() {
         <h1 className="text-2xl font-bold text-fd-ink">Nests with no assembly</h1>
         <p className="max-w-3xl text-sm text-fd-mute">
           Each laser nest work order appears once. Setting the assembly tags every live program on that job so the
-          work-order list and floor screens show one assembly.
+          work-order list and floor screens show one assembly. The picker lists main assemblies only — not a
+          sub-assembly that belongs on another assembly's BOM.
         </p>
       </div>
       {workOrderId != null && (

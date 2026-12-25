@@ -74,5 +74,13 @@ describe('NestsWithNoAssembly', () => {
     expect(screen.getByText('WO-20261222-001')).toBeInTheDocument();
     expect(screen.getByText('2 programs')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Set assembly' })).toHaveLength(1);
+    await waitFor(() =>
+      expect(mockedApi.getParts).toHaveBeenCalledWith({
+        part_type: 'assembly',
+        active_only: true,
+        top_level_only: true,
+        limit: 500,
+      })
+    );
   });
 });

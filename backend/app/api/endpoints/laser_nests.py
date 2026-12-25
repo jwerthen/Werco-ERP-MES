@@ -143,6 +143,7 @@ from app.services.laser_nest_service import (
 from app.services.laser_nest_text import normalize_material, normalize_sheet_size, normalize_thickness
 from app.services.laser_nest_unit_service import (
     apply_laser_work_order_unit_part_id,
+    assert_office_unit_is_main_assembly,
     list_nests_with_no_assembly,
     nest_unit_payload,
 )
@@ -1039,16 +1040,19 @@ def set_laser_nest_unit(
     """Set or clear the assembly / unit for this nest's laser work order.
 
     ``unit_part_id`` null clears the tag. A live part of the active company is
-    required otherwise (404). Every live nest on the same laser-cutting work
-    order is stamped to that one assembly, including parts-table rows and the
-    package header when the nests agree. A nest with no work order is tagged
-    alone. Admin / Manager / Supervisor. Any API token is 403. The audit
-    records are required: if they cannot be written nothing is saved (503).
+    required otherwise (404). A newly assigned part that is a component of an
+    active, non-deleted BOM is refused 400 — pick the main assembly. Every live
+    nest on the same laser-cutting work order is stamped to that one assembly,
+    including parts-table rows and the package header when the nests agree. A
+    nest with no work order is tagged alone. Admin / Manager / Supervisor. Any
+    API token is 403. The audit records are required: if they cannot be written
+    nothing is saved (503).
     """
     if is_api_token_credential(current_user) or not is_interactive_person(current_user):
         raise HTTPException(status_code=403, detail=API_TOKEN_NEST_UNIT)
     assert_not_badge_only(current_user)
     nest = _load_nest(db, laser_nest_id, company_id)
+    assert_office_unit_is_main_assembly(db, company_id, payload.unit_part_id)
     with required_audit(db, NEST_UNIT_AUDIT_UNAVAILABLE_DETAIL):
         written = apply_laser_work_order_unit_part_id(db, nest, payload.unit_part_id, company_id=company_id)
         work_order_ids = sorted(
