@@ -3413,8 +3413,11 @@ company-scoped.
 > **Andon (Lean Phase 2a).** One-tap help calls reuse `WorkOrderBlocker`. Raise and the live
 > board live under `/shop-floor` so a badge-minted kiosk token can call them:
 > `POST /shop-floor/andon/raise` (`operation_id`, `button` = `material` | `tooling_machine` |
-> `quality_drawing` | `supervisor`, optional `raised_via` / `source`) holds the operation and
-> files or flags an OPEN blocker; `GET /shop-floor/andon` and `GET /work-order-blockers/andon`
+> `quality_drawing` | `supervisor`, and/or `category` = a `WorkOrderBlockerCategory`, optional
+> `note` / `raised_via` / `source`) holds the operation and
+> files or flags an OPEN blocker. Operator Kiosk and Crew Station send `category` from the
+> unified Hold / Need Help modal when the operator pages; `button` remains accepted for
+> older clients. `GET /shop-floor/andon` and `GET /work-order-blockers/andon`
 > list unresolved calls with `escalation_tier`, `elapsed_seconds`, `responded_at`.
 > Andon calls (rows with both `raised_via` and `sla_minutes`) are listed ahead of
 > ordinary holds. Every unresolved Andon call is returned, so a newly raised

@@ -52,6 +52,28 @@ def _shop(db, company_id):
     return wo, op
 
 
+def test_raise_accepts_hold_category_from_unified_kiosk_flow(client, db_session, test_company, operator_headers):
+    _wo, op = _shop(db_session, test_company.id)
+    response = client.post(
+        "/api/v1/shop-floor/andon/raise",
+        json={
+            "operation_id": op.id,
+            "button": "tooling_machine",
+            "category": "tooling_missing",
+            "note": "Broken insert",
+            "raised_via": "kiosk",
+            "source": "kiosk",
+        },
+        headers=operator_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["category"] == "tooling_missing"
+    assert body["title"] == "Broken insert"
+    db_session.refresh(op)
+    assert op.status == OperationStatus.ON_HOLD
+
+
 def test_raise_creates_open_andon_call(client, db_session, test_company, operator_headers, operator_user):
     _wo, op = _shop(db_session, test_company.id)
     response = client.post(

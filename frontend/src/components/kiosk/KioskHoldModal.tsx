@@ -1,24 +1,24 @@
 import React, { useState } from 'react';
 import KioskModal, { KioskModalClose } from './KioskModal';
-import { HOLD_REASONS, formatOperationLabel } from './kioskConstants';
+import { HOLD_NEED_HELP_REASONS, defaultPageLeadAndJon, formatOperationLabel } from './kioskConstants';
 
-/**
- * Two-line tile copy per the Foundry handoff (1f), keyed by the EXISTING
- * WorkOrderBlockerCategory values — the vocabulary is unchanged (decision 7);
- * subtitles are written for the categories the design doesn't name. Accessible
- * names stay the pre-redesign labels ("Machine down", …) so behavior-pinning
- * tests and screen-reader output are stable.
- */
 const HOLD_TILE_COPY: Record<string, { title: string; subtitle: string }> = {
-  material_missing: { title: 'Material missing', subtitle: 'Short / wrong lot' },
-  machine_down: { title: 'Machine down', subtitle: 'Alarm / downtime' },
-  tooling_missing: { title: 'Tooling missing', subtitle: 'Change / damage' },
-  quality_hold: { title: 'Quality hold', subtitle: 'Awaiting disposition' },
-  labor_unavailable: { title: 'Labor unavailable', subtitle: 'No operator free' },
-  engineering_question: { title: 'Engineering question', subtitle: 'Needs an answer first' },
-  previous_operation: { title: 'Previous operation', subtitle: 'Upstream not complete' },
+  material_missing: { title: 'Material Missing', subtitle: 'Short / wrong lot' },
+  machine_down: { title: 'Machine Down', subtitle: 'Alarm / downtime' },
+  tooling_missing: { title: 'Tooling Missing', subtitle: 'Change / damage' },
+  quality_hold: { title: 'Quality Hold', subtitle: 'Awaiting disposition' },
+  labor_unavailable: { title: 'Labor Unavailable', subtitle: 'No operator free' },
+  engineering_question: { title: 'Engineering Question', subtitle: 'Needs an answer first' },
+  previous_operation: { title: 'Previous Operation', subtitle: 'Upstream not complete' },
   other: { title: 'Other', subtitle: 'Add a note' },
+  need_supervisor: { title: 'Need Supervisor / Lead', subtitle: 'Need a lead now' },
 };
+
+export interface HoldNeedHelpConfirm {
+  reason: string;
+  note: string;
+  pageLeadAndJon: boolean;
+}
 
 interface KioskHoldModalProps {
   workOrderNumber: string;
@@ -27,15 +27,13 @@ interface KioskHoldModalProps {
   online: boolean;
   offlineHintId?: string;
   onCancel: () => void;
-  /** category = WorkOrderBlockerCategory value; note = optional operator note (may be empty). */
-  onConfirm: (category: string, note: string) => void;
+  onConfirm: (payload: HoldNeedHelpConfirm) => void;
 }
 
 /**
- * PLACE ON HOLD overlay (Foundry 1f): required reason as two-line tiles, an
- * optional note (SENT whenever non-empty — any category), the amber notice row,
- * and a confirm CTA that echoes the selected reason. The host owns the PUT and
- * keeps the 'other' stub-note fallback so every kiosk hold files a blocker.
+ * Unified HOLD / NEED HELP overlay for Operator Kiosk and Crew Station.
+ * One reason grid, then a high-contrast Page vs Hold-only choice. The host
+ * files either an ordinary hold or an Andon call from `pageLeadAndJon`.
  */
 export default function KioskHoldModal({
   workOrderNumber,
@@ -46,23 +44,34 @@ export default function KioskHoldModal({
   onCancel,
   onConfirm,
 }: KioskHoldModalProps) {
-  const [category, setCategory] = useState<string | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
   const [note, setNote] = useState('');
+  const [pageLeadAndJon, setPageLeadAndJon] = useState(false);
 
-  const selectedTitle = category ? (HOLD_TILE_COPY[category]?.title ?? category) : null;
-  const confirmDisabled = busy || !category;
+  const selectedTitle = reason ? (HOLD_TILE_COPY[reason]?.title ?? reason) : null;
+  const confirmDisabled = busy || !reason;
+
+  const selectReason = (value: string) => {
+    setReason(value);
+    setPageLeadAndJon(defaultPageLeadAndJon(value));
+  };
+
+  const footerText = !reason
+    ? 'Timer pauses · downtime clock starts · pick a reason'
+    : pageLeadAndJon
+      ? 'Timer pauses · downtime clock starts · lead and Jon will be paged immediately'
+      : 'Timer pauses · downtime clock starts · lead and Jon will not be paged immediately';
 
   return (
     <KioskModal
       onClose={onCancel}
-      widthClassName="max-w-[660px]"
+      widthClassName="max-w-[720px]"
       topEdgeClassName="border-t-2 border-t-fd-amber"
       ariaLabelledBy="kiosk-hold-title"
     >
-      {/* Header */}
       <div className="flex items-center gap-3 border-b border-fd-line px-5 py-4">
         <h2 id="kiosk-hold-title" className="font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-amber">
-          Place on hold
+          Hold / Need Help
         </h2>
         <span className="font-mono text-[11px] uppercase text-fd-mute">
           {workOrderNumber} · {formatOperationLabel(operationNumber)} · Timer will pause
@@ -72,19 +81,21 @@ export default function KioskHoldModal({
       </div>
 
       <div className="flex flex-col gap-3.5 p-5">
-        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-fd-mute">Hold reason — required</p>
+        <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-fd-mute">
+          Why is this job stopping? — required
+        </p>
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Hold reason">
-          {HOLD_REASONS.map((reason) => {
-            const copy = HOLD_TILE_COPY[reason.value] ?? { title: reason.label, subtitle: '' };
-            const selected = category === reason.value;
+          {HOLD_NEED_HELP_REASONS.map(item => {
+            const copy = HOLD_TILE_COPY[item.value] ?? { title: item.label, subtitle: '' };
+            const selected = reason === item.value;
             return (
               <button
-                key={reason.value}
+                key={item.value}
                 type="button"
                 aria-pressed={selected}
-                aria-label={reason.label}
+                aria-label={item.label}
                 disabled={busy}
-                onClick={() => setCategory(reason.value)}
+                onClick={() => selectReason(item.value)}
                 className={`flex h-[72px] flex-col items-center justify-center gap-1 rounded-[4px] border px-2 transition-transform duration-150 ease-out active:scale-[0.98] disabled:opacity-40 ${
                   selected
                     ? 'border-fd-amber bg-fd-amber/10 shadow-[0_0_16px_rgba(210,153,34,0.15)]'
@@ -112,6 +123,43 @@ export default function KioskHoldModal({
           })}
         </div>
 
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="group" aria-label="Page or hold only">
+          <button
+            type="button"
+            data-testid="kiosk-hold-page"
+            aria-pressed={pageLeadAndJon}
+            disabled={busy || !reason}
+            onClick={() => setPageLeadAndJon(true)}
+            className={`flex min-h-[64px] flex-col items-center justify-center rounded-[4px] border px-3 py-2 transition-transform duration-150 ease-out active:scale-[0.98] disabled:opacity-40 ${
+              pageLeadAndJon
+                ? 'border-red-400 bg-red-600 text-white shadow-[0_0_18px_rgba(220,38,38,0.45)]'
+                : 'border-red-500/70 bg-red-600/20 text-red-100'
+            }`}
+          >
+            <span className="font-mono text-sm font-bold uppercase tracking-[0.08em]">Page lead & Jon now</span>
+            <span className="mt-1 font-mono text-[10px] uppercase tracking-[0.04em] opacity-80">
+              Immediate ping · SLA escalation
+            </span>
+          </button>
+          <button
+            type="button"
+            data-testid="kiosk-hold-only"
+            aria-pressed={!pageLeadAndJon && Boolean(reason)}
+            disabled={busy || !reason}
+            onClick={() => setPageLeadAndJon(false)}
+            className={`flex min-h-[64px] flex-col items-center justify-center rounded-[4px] border px-3 py-2 transition-transform duration-150 ease-out active:scale-[0.98] disabled:opacity-40 ${
+              reason && !pageLeadAndJon
+                ? 'border-fd-amber bg-fd-amber font-bold text-[#171003] shadow-[0_0_16px_rgba(210,153,34,0.35)]'
+                : 'border-fd-line bg-fd-raised text-fd-body'
+            }`}
+          >
+            <span className="font-mono text-sm font-bold uppercase tracking-[0.08em]">Hold only</span>
+            <span className="mt-1 font-mono text-[10px] uppercase tracking-[0.04em] opacity-80">
+              Pause timer · no urgent page
+            </span>
+          </button>
+        </div>
+
         <label htmlFor="kiosk-hold-note" className="sr-only">
           Note — optional
         </label>
@@ -122,23 +170,35 @@ export default function KioskHoldModal({
           maxLength={500}
           disabled={busy}
           value={note}
-          onChange={(e) => setNote(e.target.value)}
+          onChange={e => setNote(e.target.value)}
           placeholder={'Add note (optional) — e.g. "Z-axis alarm 4012"…'}
           className="h-16 w-full resize-none rounded-[4px] border border-fd-line bg-fd-sunken px-3.5 py-3 font-mono text-[13px] text-fd-ink placeholder:text-fd-mute focus:border-fd-amber focus:outline-none disabled:opacity-40"
         />
 
-        <div className="flex items-center gap-2.5 rounded-[4px] border border-fd-amber/30 bg-fd-amber/5 px-3.5 py-2.5">
+        <div
+          data-testid="kiosk-hold-footer"
+          className={`flex items-center gap-2.5 rounded-[4px] border px-3.5 py-2.5 ${
+            pageLeadAndJon && reason ? 'border-red-500/50 bg-red-600/15' : 'border-fd-amber/30 bg-fd-amber/5'
+          }`}
+        >
           <span
             aria-hidden="true"
-            className="h-2 w-2 animate-pulse rounded-full bg-fd-amber shadow-[0_0_8px_rgba(210,153,34,0.6)]"
+            className={`h-2 w-2 animate-pulse rounded-full ${
+              pageLeadAndJon && reason
+                ? 'bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.7)]'
+                : 'bg-fd-amber shadow-[0_0_8px_rgba(210,153,34,0.6)]'
+            }`}
           />
-          <span className="font-mono text-[11px] uppercase tracking-[0.06em] text-fd-amber">
-            Supervisor will see this hold · downtime clock starts
+          <span
+            className={`font-mono text-[11px] uppercase tracking-[0.06em] ${
+              pageLeadAndJon && reason ? 'text-red-200' : 'text-fd-amber'
+            }`}
+          >
+            {footerText}
           </span>
         </div>
       </div>
 
-      {/* Footer */}
       <div className="flex gap-2.5 px-5 pb-5">
         <button
           type="button"
@@ -153,16 +213,22 @@ export default function KioskHoldModal({
           data-testid="kiosk-hold-confirm"
           disabled={confirmDisabled}
           aria-describedby={!online ? offlineHintId : undefined}
-          onClick={() => category && onConfirm(category, note.trim())}
-          className="h-[60px] flex-1 rounded-[4px] bg-fd-amber font-mono text-[15px] font-bold uppercase tracking-[0.1em] text-[#171003] transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+          onClick={() => reason && onConfirm({ reason, note: note.trim(), pageLeadAndJon })}
+          className={`h-[60px] flex-1 rounded-[4px] font-mono text-[15px] font-bold uppercase tracking-[0.1em] transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 ${
+            pageLeadAndJon && reason ? 'bg-red-600 text-white' : 'bg-fd-amber text-[#171003]'
+          }`}
         >
           {!online
             ? 'Offline'
             : busy
-              ? 'Holding…'
+              ? pageLeadAndJon
+                ? 'Paging…'
+                : 'Holding…'
               : selectedTitle
-                ? `Place on hold — ${selectedTitle}`
-                : 'Place on hold'}
+                ? pageLeadAndJon
+                  ? `Hold & page — ${selectedTitle}`
+                  : `Hold only — ${selectedTitle}`
+                : 'Hold / Need Help'}
         </button>
       </div>
     </KioskModal>

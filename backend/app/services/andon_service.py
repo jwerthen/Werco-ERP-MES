@@ -28,6 +28,7 @@ from app.schemas.work_order_blocker import WorkOrderBlockerCreate
 from app.services.andon_sla import (
     ANDON_BUTTON_CATEGORIES,
     ANDON_BUTTON_TITLES,
+    ANDON_CATEGORY_TITLES,
     andon_clock_started_at,
     due_escalation_tier,
     lead_sla_minutes,
@@ -102,12 +103,27 @@ class AndonService:
         company_id: int,
         user: User,
         operation_id: int,
-        button: str,
-        raised_via: str,
+        button: Optional[str] = None,
+        raised_via: str = "desktop",
         source: Optional[str] = None,
         audit: Optional[AuditService] = None,
+        category: Optional[str] = None,
+        note: Optional[str] = None,
     ) -> WorkOrderBlocker:
-        if button not in ANDON_BUTTON_CATEGORIES:
+        resolved_category: Optional[str] = None
+        resolved_title: Optional[str] = None
+        if category:
+            category_value = category.value if hasattr(category, "value") else str(category)
+            if category_value not in ANDON_CATEGORY_TITLES:
+                raise ValueError("Unknown Andon category")
+            resolved_category = category_value
+            resolved_title = (note or "").strip() or ANDON_CATEGORY_TITLES[category_value]
+        elif button not in ANDON_BUTTON_CATEGORIES:
+            raise ValueError("Unknown Andon category")
+        else:
+            resolved_category = ANDON_BUTTON_CATEGORIES[button]
+            resolved_title = ANDON_BUTTON_TITLES[button]
+        if resolved_category is None or resolved_title is None:
             raise ValueError("Unknown Andon category")
 
         operation = (
@@ -149,7 +165,7 @@ class AndonService:
                     resource_type="work_order_blocker",
                     resource_id=existing.id,
                     description=f"Andon call '{existing.title}' flagged from {raised_via}",
-                    extra_data={"raised_via": raised_via, "button": button},
+                    extra_data={"raised_via": raised_via, "button": button, "category": resolved_category},
                 )
             if not already_andon:
                 # An ordinary hold had already notified without andon:true, so the
@@ -176,7 +192,8 @@ class AndonService:
             self.db.flush()
             return existing
 
-        category = ANDON_BUTTON_CATEGORIES[button]
+        category = resolved_category
+        title = resolved_title
         severity = WorkOrderBlockerSeverity.HIGH.value
         hold_source = _telemetry_source(source, raised_via)
         if operation.status != OperationStatus.ON_HOLD:
@@ -188,7 +205,7 @@ class AndonService:
                 OperationHoldRequest(
                     category=WorkOrderBlockerCategory(category),
                     severity=WorkOrderBlockerSeverity.HIGH,
-                    note=ANDON_BUTTON_TITLES[button],
+                    note=title,
                     source=hold_source,
                 ),
                 audit,
@@ -205,6 +222,10 @@ class AndonService:
                 .first()
             )
             if created is not None:
+                # hold_operation_command composes a default title; keep a
+                # caller note as the board title when the kiosk sent one.
+                if (note or "").strip():
+                    created.title = (note or "").strip()[:255]
                 self._stamp_andon(created, raised_via=raised_via, severity=severity)
                 self.db.flush()
                 return created
@@ -217,8 +238,8 @@ class AndonService:
                 operation_id=operation.id,
                 category=WorkOrderBlockerCategory(category),
                 severity=WorkOrderBlockerSeverity.HIGH,
-                title=ANDON_BUTTON_TITLES[button],
-                note=ANDON_BUTTON_TITLES[button],
+                title=title,
+                note=title,
                 put_operation_on_hold=operation.status != OperationStatus.ON_HOLD,
             ),
             audit=audit,

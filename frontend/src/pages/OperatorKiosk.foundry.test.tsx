@@ -44,6 +44,7 @@ jest.mock('../services/api', () => ({
     reportOperationProduction: jest.fn(),
     reduceOperationProduction: jest.fn(),
     holdOperation: jest.fn(),
+    raiseAndonCall: jest.fn(),
   },
 }));
 
@@ -171,7 +172,7 @@ describe('OperatorKiosk — Foundry flows', () => {
       render(kioskTree());
 
       fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
+      fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
       const cta = screen.getByTestId('kiosk-qty-confirm');
       expect(cta).toHaveTextContent(/complete op 20 · start WO-2026-0143/i);
       fireEvent.click(cta);
@@ -200,7 +201,7 @@ describe('OperatorKiosk — Foundry flows', () => {
       render(kioskTree());
 
       fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
+      fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
       fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
       await waitFor(() => expect(mockedApi.clockIn).toHaveBeenCalled());
@@ -227,7 +228,7 @@ describe('OperatorKiosk — Foundry flows', () => {
       render(kioskTree());
 
       fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
+      fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
       const cta = screen.getByTestId('kiosk-qty-confirm');
       expect(cta).toHaveTextContent(/start WO-2026-0143/i);
       expect(cta).not.toHaveTextContent(/WO-2026-0144/);
@@ -250,7 +251,7 @@ describe('OperatorKiosk — Foundry flows', () => {
       render(kioskTree());
 
       fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
+      fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
       expect(screen.getByTestId('kiosk-qty-confirm')).toHaveTextContent(/^complete op 20$/i);
       fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
@@ -267,7 +268,7 @@ describe('OperatorKiosk — Foundry flows', () => {
       render(kioskTree());
 
       fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
+      fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
       fireEvent.click(screen.getByTestId('kiosk-qty-confirm'));
 
       // The complete itself succeeded; only the chain start was refused.
@@ -296,7 +297,7 @@ describe('OperatorKiosk — Foundry flows', () => {
       render(kioskTree());
 
       fireEvent.click(await screen.findByRole('button', { name: /record pieces/i }));
-    fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
+      fireEvent.click(await screen.findByTestId('kiosk-qty-finish'));
       const banner = screen.getByTestId('kiosk-complete-steps-banner');
       expect(banner).toHaveTextContent(/2 step records still needed — tap to review/i);
       fireEvent.click(banner);
@@ -371,7 +372,7 @@ describe('OperatorKiosk — Foundry flows', () => {
       const { rerender } = render(kioskTree());
 
       // Park the station inside a non-queue view (the hold modal).
-      fireEvent.click(await screen.findByRole('button', { name: /^hold$/i }));
+      fireEvent.click(await screen.findByRole('button', { name: /hold \/ need help/i }));
       expect(screen.getByTestId('kiosk-hold-confirm')).toBeInTheDocument();
 
       // The axios interceptor clears a dead token WITHOUT navigating; all the

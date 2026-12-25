@@ -38,6 +38,17 @@ ANDON_BUTTON_TITLES = {
     "supervisor": "Andon: Supervisor",
 }
 
+ANDON_CATEGORY_TITLES = {
+    "material_missing": "Material Missing",
+    "machine_down": "Machine Down",
+    "tooling_missing": "Tooling Missing",
+    "quality_hold": "Quality Hold",
+    "labor_unavailable": "Labor Unavailable",
+    "engineering_question": "Engineering Question",
+    "previous_operation": "Previous Operation",
+    "other": "Other",
+}
+
 
 def _multiplier(severity: Optional[str]) -> float:
     return _SEVERITY_MULTIPLIER.get((severity or "").lower(), 1.0)

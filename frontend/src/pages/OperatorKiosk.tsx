@@ -34,8 +34,7 @@ import KioskResumeConfirmModal from '../components/kiosk/KioskResumeConfirmModal
 import KioskBlockerStillOpenScreen from '../components/kiosk/KioskBlockerStillOpenScreen';
 import KioskCorrectionScreen from '../components/kiosk/KioskCorrectionScreen';
 import KioskReportModal from '../components/kiosk/KioskReportModal';
-import KioskHoldModal from '../components/kiosk/KioskHoldModal';
-import KioskAndonModal, { type AndonButton } from '../components/kiosk/KioskAndonModal';
+import KioskHoldModal, { type HoldNeedHelpConfirm } from '../components/kiosk/KioskHoldModal';
 import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
 import KioskMySuggestionsList, { RESPONSE_WITHHELD_DESK } from '../components/kiosk/KioskMySuggestionsList';
 import { useMySuggestions } from '../hooks/useMySuggestions';
@@ -74,10 +73,13 @@ import {
   KIOSK_SOURCE,
   KioskQueueItem,
   KioskWorkCenterQueueResponse,
+  andonButtonForNeedHelp,
+  blockerCategoryForNeedHelp,
   formatElapsed,
   formatOperationLabel,
   formatStepsChip,
   kioskErrorMessage,
+  noteForNeedHelp,
 } from '../components/kiosk/kioskConstants';
 import { resumeToast, stillOpenBlockers } from '../components/kiosk/heldOperations';
 import {
@@ -123,7 +125,6 @@ type KioskView =
   // (owner ruling 1): both ride the clock-out; only `finish` then closes the operation.
   | { name: 'complete'; job: ActiveJob; mode: KioskCompleteMode }
   | { name: 'hold'; job: ActiveJob }
-  | { name: 'andon'; job: ActiveJob }
   // SUGGEST (Unit Change Log PR 5a): a floor suggestion to engineering on the running
   // job. Production keeps running — no status flip, no clock-out. Non-optimistic: the
   // overlay stays up with the server's refusal until the operator cancels.
@@ -1201,48 +1202,45 @@ export default function OperatorKiosk() {
   );
 
   const handleHold = useCallback(
-    async (job: ActiveJob, category: string, note: string) => {
+    async (job: ActiveJob, payload: HoldNeedHelpConfirm) => {
       if (!job.operation_id) return;
+      const category = blockerCategoryForNeedHelp(payload.reason);
+      const note = noteForNeedHelp(payload.reason, payload.note);
       setBusy(true);
       try {
-        await api.holdOperation(job.operation_id, {
-          category,
-          severity: 'medium',
-          // The optional note is SENT whenever non-empty (any category). The
-          // backend only files a WorkOrderBlocker when the hold carries a note
-          // OR a non-OTHER category, so a note-less "Other" still sends the
-          // stub note — every kiosk hold files a blocker.
-          ...(note ? { note } : category === 'other' ? { note: 'Other (reported at kiosk)' } : {}),
-          source: KIOSK_SOURCE,
-        });
-        showToast('info', 'Operation placed on hold');
+        if (payload.pageLeadAndJon) {
+          await api.raiseAndonCall({
+            operation_id: job.operation_id,
+            button: andonButtonForNeedHelp(payload.reason),
+            category,
+            ...(note ? { note } : {}),
+            raised_via: 'kiosk',
+            source: KIOSK_SOURCE,
+          });
+          showToast('info', 'Job held · lead and Jon paged');
+        } else {
+          await api.holdOperation(job.operation_id, {
+            category,
+            severity: 'medium',
+            // The optional note is SENT whenever non-empty (any category). The
+            // backend only files a WorkOrderBlocker when the hold carries a note
+            // OR a non-OTHER category, so a note-less "Other" still sends the
+            // stub note — every kiosk hold files a blocker.
+            ...(note ? { note } : {}),
+            source: KIOSK_SOURCE,
+          });
+          showToast('info', 'Operation placed on hold');
+        }
         setView({ name: 'queue' });
         await refresh();
       } catch (err) {
-        showToast('error', kioskErrorMessage(err, 'Could not place on hold. Try again.'));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [refresh, showToast]
-  );
-
-  const handleAndon = useCallback(
-    async (job: ActiveJob, button: AndonButton) => {
-      if (!job.operation_id) return;
-      setBusy(true);
-      try {
-        await api.raiseAndonCall({
-          operation_id: job.operation_id,
-          button,
-          raised_via: 'kiosk',
-          source: KIOSK_SOURCE,
-        });
-        showToast('info', 'Andon call raised');
-        setView({ name: 'queue' });
-        await refresh();
-      } catch (err) {
-        showToast('error', kioskErrorMessage(err, 'Could not raise Andon. Try again.'));
+        showToast(
+          'error',
+          kioskErrorMessage(
+            err,
+            payload.pageLeadAndJon ? 'Could not page for help. Try again.' : 'Could not place on hold. Try again.'
+          )
+        );
       } finally {
         setBusy(false);
       }
@@ -2125,22 +2123,13 @@ export default function OperatorKiosk() {
                         <div className="flex gap-2.5">
                           <button
                             type="button"
+                            data-testid="kiosk-hold-need-help"
                             disabled={mutationsBlocked}
                             aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
                             onClick={() => setView({ name: 'hold', job: activeJob })}
-                            className="h-[50px] flex-1 rounded-[4px] border border-fd-amber/45 bg-fd-amber/8 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-fd-amber transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
+                            className="h-[50px] flex-1 rounded-[4px] border border-fd-amber/45 bg-fd-amber/8 font-mono text-[12px] font-bold uppercase tracking-[0.08em] text-fd-amber transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14 min-[1100px]:text-[13px]"
                           >
-                            Hold
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="kiosk-andon"
-                            disabled={mutationsBlocked}
-                            aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
-                            onClick={() => setView({ name: 'andon', job: activeJob })}
-                            className="h-[50px] flex-1 rounded-[4px] border border-red-500 bg-red-600/25 font-mono text-[13px] font-bold uppercase tracking-[0.1em] text-red-200 transition-transform duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 min-[1100px]:h-14"
-                          >
-                            Andon
+                            Hold / Need Help
                           </button>
                           <button
                             type="button"
@@ -2523,19 +2512,7 @@ export default function OperatorKiosk() {
           online={online}
           offlineHintId={OFFLINE_HINT_ID}
           onCancel={() => setView({ name: 'queue' })}
-          onConfirm={(category, note) => void handleHold(view.job, category, note)}
-        />
-      )}
-
-      {view.name === 'andon' && (
-        <KioskAndonModal
-          workOrderNumber={view.job.work_order_number || '—'}
-          operationNumber={view.job.operation_number ?? null}
-          busy={busy || mutationsBlocked}
-          online={online}
-          offlineHintId={OFFLINE_HINT_ID}
-          onCancel={() => setView({ name: 'queue' })}
-          onCall={(button) => void handleAndon(view.job, button)}
+          onConfirm={(payload) => void handleHold(view.job, payload)}
         />
       )}
 

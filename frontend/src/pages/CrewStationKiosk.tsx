@@ -55,7 +55,7 @@ import KioskBlockerStillOpenScreen from '../components/kiosk/KioskBlockerStillOp
 import KioskQuantityScreen from '../components/kiosk/KioskQuantityScreen';
 import KioskCorrectionScreen from '../components/kiosk/KioskCorrectionScreen';
 import KioskModal from '../components/kiosk/KioskModal';
-import KioskReasonGrid from '../components/kiosk/KioskReasonGrid';
+import KioskHoldModal, { type HoldNeedHelpConfirm } from '../components/kiosk/KioskHoldModal';
 import KioskSuggestModal from '../components/kiosk/KioskSuggestModal';
 import KioskMySuggestionsList, { RESPONSE_WITHHELD_CREW } from '../components/kiosk/KioskMySuggestionsList';
 import { resolveSuggestionPhoto, type UploadedSuggestionPhoto } from '../components/kiosk/suggestionPhoto';
@@ -84,15 +84,17 @@ import { findSingleJobConflict, singleJobConflictDialog } from '../utils/singleJ
 import { useDispatchNotice } from '../hooks/useDispatchNotice';
 import type { ActiveDispatchNotice, DispatchNoticeSource } from '../hooks/useDispatchNotice';
 import {
-  HOLD_REASONS,
   KIOSK_SOURCE,
   KioskCrewQueueItem,
   UNKNOWN_OPERATOR_LABEL,
+  andonButtonForNeedHelp,
+  blockerCategoryForNeedHelp,
   formatCrewTally,
   formatElapsed,
   formatOperationLabel,
   formatStepsChip,
   kioskErrorMessage,
+  noteForNeedHelp,
 } from '../components/kiosk/kioskConstants';
 import { resumeToast, stillOpenBlockers } from '../components/kiosk/heldOperations';
 import {
@@ -265,7 +267,7 @@ type CrewView =
   | { name: 'correctQty'; operationId: number }
   | { name: 'correctSign'; operationId: number; quantity: number; reason: string }
   | { name: 'hold'; operationId: number }
-  | { name: 'andon'; operationId: number }
+  | { name: 'holdSign'; operationId: number }
   // SUGGEST (Unit Change Log PR 5a): text first, then a badge scan inside the overlay —
   // HOLD's reason-first → badge → mint → call order, so the badge holder is the author.
   // NOT HOLD's effect: production keeps running (no status flip, no clock-out).
@@ -403,10 +405,7 @@ export default function CrewStationKiosk() {
   const [view, setView] = useState<CrewView>({ name: 'board' });
   const [busy, setBusy] = useState(false);
   const reportRequest = useProductionReportRequest('kiosk_production_unconfirmed_crew');
-  const [holdReason, setHoldReason] = useState<string | null>(null);
-  const [andonButton, setAndonButton] = useState<
-    'material' | 'tooling_machine' | 'quality_drawing' | 'supervisor' | null
-  >(null);
+  const [holdNeedHelp, setHoldNeedHelp] = useState<HoldNeedHelpConfirm | null>(null);
   const [joinEntryType, setJoinEntryType] = useState<'run' | 'setup'>('run');
   const [badgeError, setBadgeError] = useState<string | null>(null);
   // PR 5c: the suggestion photo already uploaded (per badge) for this open overlay, reused on a retry.
@@ -563,8 +562,7 @@ export default function CrewStationKiosk() {
     cancelFloorPin();
     setView({ name: 'board' });
     setBadgeError(null);
-    setHoldReason(null);
-    setAndonButton(null);
+    setHoldNeedHelp(null);
     setJoinEntryType('run');
     setBoardBadgeBuffer('');
     setJoinConflict(null);
@@ -1425,65 +1423,53 @@ export default function CrewStationKiosk() {
     [mintBadge, view, mutationsBlocked]
   );
 
-  /** HOLD — reason first, then badge signature. */
+  /** HOLD / NEED HELP — unified modal first, then badge signature. */
   const handleHoldBadge = useCallback(
     async (badgeId: string) => {
-      const item = view.name === 'hold' ? findItem(view.operationId) : null;
-      if (!item || !holdReason || mutationsBlocked) return;
+      const item = view.name === 'holdSign' ? findItem(view.operationId) : null;
+      if (!item || !holdNeedHelp || mutationsBlocked) return;
+      const category = blockerCategoryForNeedHelp(holdNeedHelp.reason);
+      const note = noteForNeedHelp(holdNeedHelp.reason, holdNeedHelp.note);
       setBusy(true);
       setBadgeError(null);
       try {
         const minted = await mintBadge(badgeId);
-        await kioskClient.holdOperation(minted.access_token, item.operation_id, {
-          category: holdReason,
-          severity: 'medium',
-          // The backend only files a WorkOrderBlocker when the hold carries a note
-          // OR a non-OTHER category; the kiosk's "Other" tile is category-only, so
-          // send a stub note to make sure every kiosk hold files a blocker.
-          ...(holdReason === 'other' ? { note: 'Other (reported at kiosk)' } : {}),
-          source: KIOSK_SOURCE,
-        });
-        showToast('info', 'Operation placed on hold');
-        setHoldReason(null);
+        if (holdNeedHelp.pageLeadAndJon) {
+          await kioskClient.raiseAndonCall(minted.access_token, {
+            operation_id: item.operation_id,
+            button: andonButtonForNeedHelp(holdNeedHelp.reason),
+            category,
+            ...(note ? { note } : {}),
+            raised_via: 'crew',
+            source: KIOSK_SOURCE,
+          });
+          showToast('info', 'Job held · lead and Jon paged');
+        } else {
+          await kioskClient.holdOperation(minted.access_token, item.operation_id, {
+            category,
+            severity: 'medium',
+            ...(note ? { note } : {}),
+            source: KIOSK_SOURCE,
+          });
+          showToast('info', 'Operation placed on hold');
+        }
+        setHoldNeedHelp(null);
         resetToBoard();
         await bumpAndRefresh();
       } catch (err) {
         // PIN pad cancelled (or cleared by an idle reset): back to the scan, nothing to show.
         if (isBadgeSignOnCancelled(err)) return;
-        setBadgeError(kioskErrorMessage(err, 'Could not place on hold. Try again.'));
+        setBadgeError(
+          kioskErrorMessage(
+            err,
+            holdNeedHelp.pageLeadAndJon ? 'Could not page for help. Try again.' : 'Could not place on hold. Try again.'
+          )
+        );
       } finally {
         setBusy(false);
       }
     },
-    [mintBadge, view, findItem, holdReason, mutationsBlocked, showToast, bumpAndRefresh, resetToBoard]
-  );
-
-  const handleAndonBadge = useCallback(
-    async (badgeId: string) => {
-      const item = view.name === 'andon' ? findItem(view.operationId) : null;
-      if (!item || !andonButton || mutationsBlocked) return;
-      setBusy(true);
-      setBadgeError(null);
-      try {
-        const minted = await mintBadge(badgeId);
-        await kioskClient.raiseAndonCall(minted.access_token, {
-          operation_id: item.operation_id,
-          button: andonButton,
-          raised_via: 'crew',
-          source: KIOSK_SOURCE,
-        });
-        showToast('info', 'Andon call raised');
-        setAndonButton(null);
-        resetToBoard();
-        await bumpAndRefresh();
-      } catch (err) {
-        if (isBadgeSignOnCancelled(err)) return;
-        setBadgeError(kioskErrorMessage(err, 'Could not raise Andon. Try again.'));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [mintBadge, view, findItem, andonButton, mutationsBlocked, showToast, bumpAndRefresh, resetToBoard]
+    [mintBadge, view, findItem, holdNeedHelp, mutationsBlocked, showToast, bumpAndRefresh, resetToBoard]
   );
 
   /**
@@ -2250,28 +2236,15 @@ export default function CrewStationKiosk() {
                 type="button"
                 disabled={mutationsBlocked}
                 aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
+                data-testid="crew-hold-need-help"
                 onClick={() => {
-                  setHoldReason(null);
+                  setHoldNeedHelp(null);
                   setBadgeError(null);
                   setView({ name: 'hold', operationId: viewItem.operation_id });
                 }}
                 className="min-h-12 rounded border border-fd-amber bg-fd-amber/15 px-4 text-xl font-bold uppercase tracking-wide text-fd-amber transition-colors hover:bg-fd-amber/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Hold
-              </button>
-              <button
-                type="button"
-                data-testid="crew-andon-verb"
-                disabled={mutationsBlocked}
-                aria-describedby={!online ? OFFLINE_HINT_ID : undefined}
-                onClick={() => {
-                  setAndonButton(null);
-                  setBadgeError(null);
-                  setView({ name: 'andon', operationId: viewItem.operation_id });
-                }}
-                className="min-h-12 rounded border border-red-500 bg-red-600/25 px-4 text-xl font-bold uppercase tracking-wide text-red-200 transition-colors hover:bg-red-600/40 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Andon
+                Hold / Need Help
               </button>
               <button
                 type="button"
@@ -2525,94 +2498,47 @@ export default function CrewStationKiosk() {
           </section>
         )}
 
-        {view.name === 'andon' && viewItem && (
-          <section aria-label="Andon call" className="mx-auto w-full max-w-2xl">
-            <h2 className="text-3xl font-bold text-red-300">Andon — call for help</h2>
-            <p className="mt-1 font-mono text-lg text-fd-mute">{crewJobLabel(viewItem)}</p>
-            <p className="mt-4 mb-2 text-lg font-semibold text-red-300">What do you need? — tap one</p>
-            <div className="grid grid-cols-2 gap-3" role="group" aria-label="Andon category">
-              {(
-                [
-                  ['material', 'Material'],
-                  ['tooling_machine', 'Tooling / Machine'],
-                  ['quality_drawing', 'Quality / Drawing'],
-                  ['supervisor', 'Supervisor'],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  disabled={mutationsBlocked}
-                  aria-pressed={andonButton === value}
-                  onClick={() => setAndonButton(value)}
-                  className={`min-h-20 rounded border px-3 text-xl font-bold uppercase tracking-wide ${
-                    andonButton === value
-                      ? 'border-red-400 bg-red-600/40 text-white'
-                      : 'border-red-500/70 bg-red-600/20 text-red-100'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {andonButton ? (
-              <BadgeScanPanel
-                busy={busy}
-                blocked={mutationsBlocked}
-                offlineHintId={!online ? OFFLINE_HINT_ID : undefined}
-                error={badgeError}
-                idPrefix="crew-andon"
-                prompt="Enter Employee ID to raise Andon"
-                onBadge={(id) => void handleAndonBadge(id)}
-                onCancel={() => {
-                  setAndonButton(null);
-                  setView({ name: 'job', operationId: viewItem.operation_id });
-                }}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setView({ name: 'job', operationId: viewItem.operation_id })}
-                disabled={busy}
-                className="mt-6 min-h-16 w-full rounded border border-fd-line bg-fd-sunken text-xl font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:opacity-40"
-              >
-                Cancel
-              </button>
-            )}
-          </section>
+        {view.name === 'hold' && viewItem && (
+          <KioskHoldModal
+            workOrderNumber={viewItem.work_order_number || '—'}
+            operationNumber={viewItem.operation_number ?? null}
+            busy={mutationsBlocked}
+            online={online}
+            offlineHintId={OFFLINE_HINT_ID}
+            onCancel={() => {
+              setHoldNeedHelp(null);
+              setView({ name: 'job', operationId: viewItem.operation_id });
+            }}
+            onConfirm={(payload) => {
+              setHoldNeedHelp(payload);
+              setBadgeError(null);
+              setView({ name: 'holdSign', operationId: viewItem.operation_id });
+            }}
+          />
         )}
 
-        {/* HOLD — reason grid + badge signature on one screen */}
-        {view.name === 'hold' && viewItem && (
-          <section aria-label="Hold job" className="mx-auto w-full max-w-2xl">
-            <h2 className="text-3xl font-bold text-fd-ink">Hold job</h2>
+        {view.name === 'holdSign' && viewItem && (
+          <section aria-label="Hold / Need Help signature" className="mx-auto w-full max-w-2xl">
+            <h2 className="text-3xl font-bold text-fd-ink">Hold / Need Help</h2>
             <p className="mt-1 font-mono text-lg text-fd-mute">{crewJobLabel(viewItem)}</p>
-            <p className="mt-4 mb-2 text-lg font-semibold text-fd-amber">Why is this job stopping? — required</p>
-            <KioskReasonGrid reasons={HOLD_REASONS} selected={holdReason} onSelect={setHoldReason} disabled={mutationsBlocked} tone="amber" />
-            {holdReason ? (
-              <BadgeScanPanel
-                busy={busy}
-                blocked={mutationsBlocked}
-                offlineHintId={!online ? OFFLINE_HINT_ID : undefined}
-                error={badgeError}
-                idPrefix="crew-hold"
-                prompt="Enter Employee ID to hold"
-                onBadge={(id) => void handleHoldBadge(id)}
-                onCancel={() => {
-                  setHoldReason(null);
-                  setView({ name: 'job', operationId: viewItem.operation_id });
-                }}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setView({ name: 'job', operationId: viewItem.operation_id })}
-                disabled={busy}
-                className="mt-6 min-h-16 w-full rounded border border-fd-line bg-fd-sunken text-xl font-bold uppercase tracking-wide text-fd-body transition-colors hover:border-fd-line-bright disabled:opacity-40"
-              >
-                Cancel
-              </button>
-            )}
+            <p className="mt-4 mb-2 text-lg font-semibold text-fd-amber">
+              {holdNeedHelp?.pageLeadAndJon
+                ? 'Timer pauses · downtime clock starts · lead and Jon will be paged immediately'
+                : 'Timer pauses · downtime clock starts · lead and Jon will not be paged immediately'}
+            </p>
+            <BadgeScanPanel
+              busy={busy}
+              blocked={mutationsBlocked}
+              offlineHintId={!online ? OFFLINE_HINT_ID : undefined}
+              error={badgeError}
+              idPrefix="crew-hold"
+              prompt="Enter Employee ID to hold"
+              onBadge={(id) => void handleHoldBadge(id)}
+              onCancel={() => {
+                setHoldNeedHelp(null);
+                setView({ name: 'job', operationId: viewItem.operation_id });
+              }}
+            />
           </section>
         )}
 

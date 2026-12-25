@@ -462,7 +462,9 @@ export async function raiseAndonCall(
   operatorToken: string,
   data: {
     operation_id: number;
-    button: 'material' | 'tooling_machine' | 'quality_drawing' | 'supervisor';
+    button?: 'material' | 'tooling_machine' | 'quality_drawing' | 'supervisor';
+    category?: string;
+    note?: string;
     raised_via: 'crew';
     source: string;
   }
