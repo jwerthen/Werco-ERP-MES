@@ -23,7 +23,6 @@ from app.api.deps import (
 from app.core.time_utils import to_utc_iso
 from app.db.database import atomic_transaction, get_db
 from app.db.tenant_filter import tenant_query
-from app.models.bom import BOM, BOMItem
 from app.models.part import ENGINEERING_PART_TYPES, Part, PartType, UnitOfMeasure, is_engineering_part_type
 from app.models.user import User, UserRole
 from app.schemas.backflush_preview import BackflushDiagnostic, PartBackflushReadinessResponse
@@ -54,6 +53,7 @@ from app.schemas.part_revision import (
 from app.schemas.part_where_used import PartWhereUsedResponse, PartWhereUsedRow
 from app.services import bom_revision_service, part_same_as_service
 from app.services.audit_service import AuditService
+from app.services.bom_component_scope import active_bom_component_part_ids
 from app.services.completion_inventory_service import (
     BACKFLUSH_BLOCKING,
     backflush_readiness_for_part,
@@ -331,6 +331,13 @@ def list_parts(
     ),
     active_only: bool = Query(True, description="Only return active parts"),
     include_bom_components: bool = Query(True, description="Include parts used as active BOM components"),
+    top_level_only: bool = Query(
+        False,
+        description=(
+            "When true, omit parts referenced as component_part_id on any active, "
+            "non-deleted BOM of this company. Same exclusion as include_bom_components=false."
+        ),
+    ),
     include_deleted: bool = Query(False, description="Include soft-deleted parts (admin only)"),
     customer_id: Optional[int] = Query(None, ge=1, description="Only parts linked to this customer record"),
     db: Session = Depends(get_db),
@@ -345,6 +352,11 @@ def list_parts(
     - **search**: Text search across part number, name, description, and customer part number
     - **part_type**: Filter by type (manufactured, purchased, assembly, raw_material)
     - **active_only**: When true, only returns active parts (default: true)
+    - **include_bom_components**: When false, omit parts used as components of an active,
+      non-deleted BOM (default: true)
+    - **top_level_only**: When true, omit those same BOM-component parts (default: false).
+      Laser nest assembly pickers pass this with ``part_type=assembly`` so only main
+      assemblies are offered.
     - **include_deleted**: Include soft-deleted parts (admin only, default: false)
     - **customer_id**: Only parts linked to this customer record (``parts.customer_id``). Free-text
       ``customer_name`` alone does not match; see ``GET /parts/customer-link-candidates``.
@@ -377,19 +389,8 @@ def list_parts(
         # simply matches nothing.
         query = query.filter(Part.customer_id == customer_id)
 
-    if not include_bom_components:
-        component_part_ids = (
-            db.query(BOMItem.component_part_id)
-            .join(BOM, BOM.id == BOMItem.bom_id)
-            .filter(
-                BOM.company_id == company_id,
-                BOM.is_active == True,
-                # Invariant 3 — a soft-deleted BOM's retained lines must not keep a part
-                # classified as "a BOM component" and filter it out of the parts list.
-                BOM.is_deleted == False,
-            )
-        )
-        query = query.filter(~Part.id.in_(component_part_ids))
+    if top_level_only or not include_bom_components:
+        query = query.filter(~Part.id.in_(active_bom_component_part_ids(db, company_id)))
 
     if search:
         search_filter = f"%{search}%"

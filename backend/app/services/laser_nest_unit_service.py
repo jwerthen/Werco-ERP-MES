@@ -29,10 +29,12 @@ from app.models.work_order import (
     WorkOrderOperation,
     WorkOrderType,
 )
+from app.services.bom_component_scope import part_is_component_of_active_bom
 from app.services.laser_nest_parts_matcher import resolve_unit
 from app.services.laser_nest_units_service import nest_unit_dict, nest_units_for_nests
 
 UNIT_NOT_FOUND_DETAIL = "Assembly part not found"
+UNIT_IS_SUB_ASSEMBLY_DETAIL = "Pick the main assembly. That part is a sub-assembly on an active bill of materials."
 NEST_NOT_FOUND_DETAIL = "Laser nest not found"
 PARENT_NOT_FOUND_DETAIL = "Parent work order not found"
 PARENT_NOT_PRODUCTION_DETAIL = "A nest work order can only link to a production assembly work order."
@@ -50,6 +52,20 @@ def resolve_live_unit(db: Session, company_id: int, unit_part_id: int) -> Part:
     if part is None:
         raise HTTPException(status_code=404, detail=UNIT_NOT_FOUND_DETAIL)
     return part
+
+
+def assert_office_unit_is_main_assembly(db: Session, company_id: int, unit_part_id: Optional[int]) -> None:
+    """Office nest tags name a main assembly. Clearing stays allowed.
+
+    A newly assigned ``unit_part_id`` that is a component of any active,
+    non-deleted BOM of this company is refused 400. Import, backfill and
+    parts-row matching keep their own unit resolution and do not call this.
+    """
+    if unit_part_id is None:
+        return
+    resolve_live_unit(db, company_id, unit_part_id)
+    if part_is_component_of_active_bom(db, company_id, unit_part_id):
+        raise HTTPException(status_code=400, detail=UNIT_IS_SUB_ASSEMBLY_DETAIL)
 
 
 def apply_nest_unit_part_id(

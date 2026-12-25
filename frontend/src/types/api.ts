@@ -97,6 +97,7 @@ export interface PartListParams {
   item_group?: 'engineering' | 'materials' | 'all';
   active_only?: boolean;
   include_bom_components?: boolean;
+  top_level_only?: boolean;
   limit?: number;
   skip?: number;
   offset?: number;

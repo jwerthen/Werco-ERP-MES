@@ -8,14 +8,17 @@ from sqlalchemy.orm import Session
 
 from app.core.credentials import API_TOKEN_NEST_PARENT_LINK
 from app.models.audit_log import AuditLog
+from app.models.bom import BOMItem
 from app.models.laser_nest import LaserNest, LaserNestPackage
 from app.models.laser_nest_part import LaserNestPart
 from app.models.part import Part
 from app.models.user import UserRole
 from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
+from app.services.laser_nest_unit_service import UNIT_IS_SUB_ASSEMBLY_DETAIL
 from tests.api.test_laser_nest_parts import (
     COMPANY_A,
     Unit,
+    _part,
     api_token_headers,
     headers_for,
     import_package,
@@ -93,6 +96,53 @@ def test_office_can_set_and_clear_nest_unit(client, db_session: Session):
     listed = client.get("/api/v1/laser-nests/no-assembly", headers=headers_for(admin))
     assert nest.id not in _listed_nest_ids(listed.json())
 
+    cleared = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": None},
+    )
+    assert cleared.status_code == status.HTTP_200_OK, cleared.text
+    db_session.refresh(nest)
+    assert nest.unit_part_id is None
+
+
+def test_office_cannot_tag_a_sub_assembly(client, db_session: Session):
+    admin = make_user(db_session)
+    unit = Unit(db_session)
+    _child, nest = _standalone_nest(client, db_session, admin)
+    sub = _part(db_session, "ZZ-SUB-ASM", part_type="assembly")
+    db_session.add(
+        BOMItem(
+            bom_id=unit.bom.id,
+            component_part_id=sub.id,
+            item_number=90,
+            quantity=1,
+            item_type="make",
+            line_type="component",
+            company_id=COMPANY_A,
+        )
+    )
+    db_session.commit()
+
+    refused = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": sub.id},
+    )
+    assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.text
+    assert refused.json()["detail"] == UNIT_IS_SUB_ASSEMBLY_DETAIL
+    db_session.refresh(nest)
+    assert nest.unit_part_id is None
+
+    tagged = client.post(
+        f"/api/v1/laser-nests/{nest.id}/unit",
+        headers=headers_for(admin),
+        json={"unit_part_id": unit.part.id},
+    )
+    assert tagged.status_code == status.HTTP_200_OK, tagged.text
+
+    nest.unit_part_id = sub.id
+    db_session.commit()
     cleared = client.post(
         f"/api/v1/laser-nests/{nest.id}/unit",
         headers=headers_for(admin),

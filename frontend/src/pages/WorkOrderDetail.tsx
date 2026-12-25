@@ -2002,7 +2002,7 @@ export default function WorkOrderDetail() {
     setAssemblyEditing(true);
     setAssemblyPartsError(false);
     api
-      .getParts({ part_type: 'assembly', active_only: true, limit: 500 })
+      .getParts({ part_type: 'assembly', active_only: true, top_level_only: true, limit: 500 })
       .then(parts => {
         if (requestId !== assemblyPartsRequestRef.current) return;
         setAssemblyParts(parts.map(part => ({ id: part.id, part_number: part.part_number, name: part.name })));
@@ -3926,8 +3926,10 @@ export default function WorkOrderDetail() {
                         onChange={setAssemblyDraft}
                         emptyOptionLabel="No assembly"
                         placeholder="Search assemblies"
-                        noResultsLabel="No matching assembly. Add it on the Parts page first."
+                        noResultsLabel="No matching main assembly. Add it on the Parts page first."
                         disabled={savingAssembly}
+                        minPopupWidth={420}
+                        nowrapLabels
                         className="input w-full !px-1.5 !py-0.5 !text-sm font-normal scroll-mt-32"
                       />
                     )}

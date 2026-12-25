@@ -455,6 +455,158 @@ describe('footer slot', () => {
   });
 });
 
+describe('popup width', () => {
+  it('keeps a long option label fully in the list instead of truncating it', () => {
+    const long = 'M3-100S-90S-36PF-B-HSG — Main housing assembly';
+    render(
+      <ComboBox
+        options={[{ value: '11', label: long }]}
+        value=""
+        onChange={jest.fn()}
+        ariaLabel="Sheet part"
+        emptyOptionLabel="Pick assembly"
+        minPopupWidth={560}
+        nowrapLabels
+      />
+    );
+    const list = openComboBox(trigger());
+    expect(within(list).getByRole('option', { name: long })).toHaveTextContent(long);
+    expect(within(list).getByText(long).className).not.toMatch(/truncate/);
+  });
+
+  it('truncates a long option label by default so the hint stays visible', () => {
+    const long = 'PN-DESC-1 — Plain washer, zinc-plated fender washer, bag of 100';
+    render(
+      <ComboBox
+        options={[{ value: '8', label: long, hint: 'Purchased COTS' }]}
+        value=""
+        onChange={jest.fn()}
+        ariaLabel="Sheet part"
+      />
+    );
+    const list = openComboBox(trigger());
+    expect(within(list).getByText(long).className).toMatch(/truncate/);
+    expect(within(list).getByText('Purchased COTS')).toBeInTheDocument();
+  });
+
+  it('shifts left using the rendered popup width when labels grow past the minimum', () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true });
+    const box = (partial: Partial<DOMRect>): DOMRect =>
+      ({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 0,
+        right: 0,
+        width: 0,
+        height: 0,
+        toJSON: () => ({}),
+        ...partial,
+      }) as DOMRect;
+    const rectSpy = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this.getAttribute('role') === 'combobox') {
+        return box({ left: 720, width: 200, top: 80, bottom: 110, right: 920, height: 30 });
+      }
+      // The portaled popup grows past minPopupWidth to fit the nowrap label.
+      if (this.classList.contains('z-[70]')) {
+        return box({ width: 672, height: 200 });
+      }
+      return box({});
+    });
+
+    try {
+      render(
+        <ComboBox
+          options={[{ value: '11', label: 'M3-100S-90S-36PF-B-HSG — Main housing assembly' }]}
+          value=""
+          onChange={jest.fn()}
+          ariaLabel="Sheet part"
+          emptyOptionLabel="Pick assembly"
+          minPopupWidth={560}
+          nowrapLabels
+        />
+      );
+      openComboBox(trigger());
+      const popup = comboBoxListbox(trigger()).parentElement as HTMLElement;
+      // Clamping on the 560px floor would leave left at 432 and the 672px
+      // popup would run 104px past the viewport. The rendered width needs 320.
+      expect(popup.style.left).toBe('320px');
+      expect(Number.parseFloat(popup.style.left) + 672).toBeLessThanOrEqual(992);
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+    }
+  });
+
+  it('re-clamps left when clearing a search brings back a longer nowrap label', () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true });
+    const long = 'M3-100S-90S-36PF-B-HSG — Main housing assembly';
+    const box = (partial: Partial<DOMRect>): DOMRect =>
+      ({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 0,
+        right: 0,
+        width: 0,
+        height: 0,
+        toJSON: () => ({}),
+        ...partial,
+      }) as DOMRect;
+    const rectSpy = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this.getAttribute('role') === 'combobox') {
+        return box({ left: 720, width: 200, top: 80, bottom: 110, right: 920, height: 30 });
+      }
+      if (this.classList.contains('z-[70]')) {
+        const grown = (this.textContent ?? '').includes('M3-100S');
+        return box({ width: grown ? 672 : 560, height: 200 });
+      }
+      return box({});
+    });
+
+    try {
+      render(
+        <ComboBox
+          options={[
+            { value: '10', label: 'SHORT — Small housing' },
+            { value: '11', label: long },
+          ]}
+          value=""
+          onChange={jest.fn()}
+          ariaLabel="Sheet part"
+          emptyOptionLabel="Pick assembly"
+          minPopupWidth={560}
+          nowrapLabels
+        />
+      );
+      const input = trigger();
+      // Typing opens the list already filtered, so the first clamp sees only
+      // the short label and the 560px floor.
+      typeInComboBox(input, 'SHORT');
+      const popup = comboBoxListbox(input).parentElement as HTMLElement;
+      expect(popup.style.left).toBe('432px');
+
+      fireEvent.change(input, { target: { value: '' } });
+      expect(within(comboBoxListbox(input)).getByRole('option', { name: long })).toBeInTheDocument();
+      // Clearing the search restores the long nowrap label. Left must move
+      // from 432 to 320 or the grown popup runs past the viewport.
+      expect(popup.style.left).toBe('320px');
+      expect(Number.parseFloat(popup.style.left) + 672).toBeLessThanOrEqual(992);
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+    }
+  });
+});
+
 describe('disabled', () => {
   it('does not open', () => {
     render(

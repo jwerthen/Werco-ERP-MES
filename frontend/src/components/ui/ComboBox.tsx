@@ -77,6 +77,18 @@ export interface ComboBoxProps {
   footer?: React.ReactNode;
   /** Shown in place of the list when the query matches nothing. */
   noResultsLabel?: string;
+  /**
+   * Floor for the portaled popup width, in CSS pixels. The popup is at least as
+   * wide as the trigger; a table-cell picker can ask for more so a long part
+   * number is readable instead of truncated to the cell.
+   */
+  minPopupWidth?: number;
+  /**
+   * Keep option labels on one line and let the popup grow (up to 42rem) so a
+   * long part number stays fully readable. Default is `truncate`, which keeps
+   * the hint visible on pickers whose labels carry a long description.
+   */
+  nowrapLabels?: boolean;
 }
 
 const OPTION_BASE = 'flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm text-fd-body';
@@ -108,6 +120,8 @@ export function ComboBox({
   ariaDescribedBy,
   footer,
   noResultsLabel = 'No matches',
+  minPopupWidth,
+  nowrapLabels = false,
 }: ComboBoxProps) {
   const modalPortal = useModalPortal();
   const generatedId = useId();
@@ -117,7 +131,13 @@ export function ComboBox({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const [rect, setRect] = useState<{ top: number; left: number; width: number; flip: boolean } | null>(null);
+  const [rect, setRect] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    popupWidth: number;
+    flip: boolean;
+  } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -145,15 +165,39 @@ export function ComboBox({
     if (!el) return;
     const box = el.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
-    setRect({
+    const maxRem = nowrapLabels ? 42 : 28;
+    const maxPopup = Math.min(maxRem * 16, Math.max(0, window.innerWidth - 16));
+    const popupWidth = Math.min(Math.max(box.width, minPopupWidth ?? 0), maxPopup || box.width);
+    // `popupWidth` is only the floor. Nowrap labels can grow the popup up to
+    // `maxPopup`, so the right-edge clamp has to use the rendered width once
+    // the portal is in the document — otherwise a wide list still runs off
+    // the screen after a shift that only accounted for the minimum.
+    const renderedWidth = popupRef.current?.getBoundingClientRect().width ?? 0;
+    const clampWidth = Math.min(Math.max(popupWidth, renderedWidth), maxPopup || popupWidth);
+    let left = box.left;
+    if (left + clampWidth > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - 8 - clampWidth);
+    }
+    const next = {
       top: box.bottom,
-      left: box.left,
+      left,
       width: box.width,
+      popupWidth,
       // Flip above only when there is genuinely more room there, so the popup
       // does not jump upward for a control near the middle of a short viewport.
       flip: below < 220 && box.top > below,
-    });
-  }, []);
+    };
+    setRect(prev =>
+      prev &&
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.width === next.width &&
+      prev.popupWidth === next.popupWidth &&
+      prev.flip === next.flip
+        ? prev
+        : next
+    );
+  }, [minPopupWidth, nowrapLabels]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -165,6 +209,15 @@ export function ComboBox({
       window.removeEventListener('resize', measure);
     };
   }, [open, measure]);
+
+  // First measure runs before the portal exists, so it can only clamp on the
+  // minimum width. Remeasure once the popup is mounted and its labels have
+  // given it a real width. `filtered` is in the deps because a later query
+  // clear or options load can grow a nowrap label without changing `rect`.
+  useLayoutEffect(() => {
+    if (!open || !rect) return;
+    measure();
+  }, [open, rect, measure, filtered]);
 
   // Close on an outside pointer press. Both the trigger and the portaled popup
   // count as "inside" — they are far apart in the DOM but one control.
@@ -298,9 +351,11 @@ export function ComboBox({
         top: rect.flip ? undefined : rect.top,
         bottom: rect.flip ? window.innerHeight - rect.top + (inputRef.current?.offsetHeight ?? 0) : undefined,
         left: rect.left,
-        minWidth: rect.width,
+        minWidth: rect.popupWidth,
       }}
-      className="z-[70] max-w-[min(28rem,calc(100vw-1rem))] border border-fd-line-bright bg-fd-panel shadow-xl"
+      className={`z-[70] ${
+        nowrapLabels ? 'max-w-[min(42rem,calc(100vw-1rem))]' : 'max-w-[min(28rem,calc(100vw-1rem))]'
+      } border border-fd-line-bright bg-fd-panel shadow-xl`}
     >
       <div ref={listRef} id={listId} role="listbox" className="max-h-64 overflow-y-auto py-1">
         {filtered.length === 0 && <p className="px-3 py-2 text-sm text-fd-faint">{noResultsLabel}</p>}
@@ -338,7 +393,7 @@ export function ComboBox({
                   className={`h-3.5 w-3.5 shrink-0 text-fd-blue ${isSelected ? '' : 'invisible'}`}
                   aria-hidden="true"
                 />
-                <span className="truncate">{option.label}</span>
+                <span className={nowrapLabels ? 'whitespace-nowrap' : 'truncate'}>{option.label}</span>
                 {option.hint && <span className="ml-auto shrink-0 text-xs text-fd-faint">{option.hint}</span>}
               </button>
             </React.Fragment>

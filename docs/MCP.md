@@ -1679,7 +1679,7 @@ with a 422 that names it, never accepted-and-ignored.
 | `list_inventory` | `GET /inventory/` or `GET /inventory/summary` | `summary` (default `false`), `part_id`, `warehouse`, `location_code`, `has_quantity` (default `true`), `ownership` (`company` / `customer` / `supplier`), `owner_customer_id`, `owner_vendor_id`, `limit` (default 200, max 10000), `offset` | `summary=true` → per-part totals, with `owned_by_others_on_hand`; with it, only `limit` / `offset` are sent, so the part, location and ownership filters apply to the row list only. Each row names its owner (`ownership`, the owner id, `owner_name`) |
 | `list_purchase_orders` | `GET /purchasing/purchase-orders` | `status`, `vendor_id`, `deleted_only`, `limit` (default 200), `offset` | |
 | `list_quality_ncrs` | `GET /quality/ncr` | `status`, `part_id`, `skip`, `limit` (default 100) | |
-| `list_parts` | `GET /parts/` | `search`, `part_type`, `item_group` (default `engineering`), `active_only`, `include_bom_components`, `include_deleted` (admin), `skip`, `limit` (default 100, max 500) | |
+| `list_parts` | `GET /parts/` | `search`, `part_type`, `item_group` (default `engineering`), `active_only`, `include_bom_components`, `top_level_only`, `include_deleted` (admin), `skip`, `limit` (default 100, max 500) | |
 | `mark_shipped` | `POST /shipping/{id}/ship` | `shipment_id` (required), `tracking_number` | Ships with **no request body, ever**: the acknowledgment that accepts open quality items (an open NCR, a first article not passed, a quality hold) is a person's decision in the app. A job with open items comes back as the route's **409** listing them, as an `is_error` result |
 
 **Operation-name guard (`add_operation`).** An operation is a short shop-floor step (`Laser`,
