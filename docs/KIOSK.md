@@ -5,28 +5,38 @@ terminals. It renders outside the normal app `Layout` and handles its own auth: 
 unauthenticated visitor gets the badge-login screen, never a redirect to `/login`. It is
 deliberately minimal — badge in, clock in to a queued job in two taps, record pieces
 (auto-finishing when recorded good reaches the required quantity; Finish job remains on this
-single-operator screen for a short close) / hold / **Andon** on the active job, and record process-sheet
+single-operator screen for a short close) / **Hold / Need Help** on the active job, and record process-sheet
 step data (see [Process steps](#process-steps-process-sheets-capture)). No supervisor verbs (inspection,
 labor approval, resume-from-hold, or any override) exist on this screen.
 
-**Andon (one-tap help).** On the running job the operator taps **Andon**, then one of
-Material, Tooling / Machine, Quality / Drawing, or Supervisor. That calls
-`POST /shop-floor/andon/raise` (kiosk tokens stay inside the `/shop-floor` fence), holds the
-operation, and files or flags an open `WorkOrderBlocker`. The crew station uses the same
-four buttons, then a badge scan so the badge holder is the audit actor. A crew-station
-badge token can call `GET /shop-floor/andon`, but the server omits each row's `title`
-(office-authored free text) and sets `free_text_withheld: true`, the same withholding as
-hold and resume payloads. The live board lists Andon calls ahead of ordinary holds and
-keeps every unresolved Andon call visible. Acknowledge, On My
-Way, and Resolve stay on the office Live Andon board (`/andon`) and Floor Exceptions.
-Each raise and each SLA escalation also pings the Admin Settings Andon always-notify
-list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`). Flagging an existing
-ordinary hold starts the Andon SLA at the flag, pings the always-notify list, and
-does not send the original hold audience both the hold alert and the Andon alert,
-whichever of those two events dispatches first. A later hold of the same
+**Hold / Need Help.** On the running job the operator taps **Hold / Need Help**. One
+modal asks why the job is stopping: Material Missing, Machine Down, Tooling Missing,
+Quality Hold, Labor Unavailable, Engineering Question, Previous Operation, Other, or
+Need Supervisor / Lead. Inside the same modal the operator chooses **Page lead & Jon now**
+or **Hold only**. Machine Down, Tooling Missing, Quality Hold, Need Supervisor / Lead,
+and Material Missing default to paging; Previous Operation, Labor Unavailable,
+Engineering Question, and Other default to Hold only. The operator can flip that choice
+in one tap. The footer states that the timer pauses, the downtime clock starts, and
+whether lead and Jon will be paged immediately.
+
+**Page lead & Jon now** calls `POST /shop-floor/andon/raise` (kiosk tokens stay inside
+the `/shop-floor` fence) with the hold category, holds the operation, and files or flags
+an open `WorkOrderBlocker` as an Andon call (SLA escalation and the always-notify ping).
+**Hold only** uses the existing hold verb: the timer pauses and downtime starts, with no
+urgent page. The crew station uses the same modal, then a badge scan so the badge holder
+is the audit actor. A crew-station badge token can call `GET /shop-floor/andon`, but the
+server omits each row's `title` (office-authored free text) and sets
+`free_text_withheld: true`, the same withholding as hold and resume payloads. The live
+board lists Andon calls ahead of ordinary holds and keeps every unresolved Andon call
+visible. Acknowledge, On My Way, and Resolve stay on the office Live Andon board
+(`/andon`) and Floor Exceptions. Each raise and each SLA escalation also pings the Admin
+Settings Andon always-notify list (Werco default: Jon Werthen Jr., `jmw@wercomfg.com`).
+Flagging an existing ordinary hold starts the Andon SLA at the flag, pings the
+always-notify list, and does not send the original hold audience both the hold alert and
+the Andon alert, whichever of those two events dispatches first. A later hold of the same
 operation still notifies, and a rolled-back flag does not silence the hold alert.
-An ordinary Hold is not an Andon call: it does not take the Andon SLA and does
-not extra-ping that list.
+Hold only is not an Andon call: it does not take the Andon SLA and does not extra-ping
+that list.
 
 On `/shop-floor/operations?kiosk=1` (the default operator landing, inside `Layout`), an
 operator also sees the **Your First Shift** checklist card until they dismiss it. Progress
@@ -784,13 +794,13 @@ cannot drift into showing different subsets:
   one- or two-line strip. **More** appears only when that field's text overflows, and expands just
   that field. The station bar compacts while a job is open, and the CNC number is one strip (number,
   nest, material, thickness, sheet, a replaced nest's revision, and **View nest**) rather than a
-  second card, so Join / Leave, Record pieces, Hold, Andon, Suggest, and Back to jobs
+  second card, so Join / Leave, Record pieces, Hold / Need Help, Suggest, and Back to jobs
   stay on a portrait tablet (800×1280 and 768×1024) without scrolling the page. A long CNC
   number or nest name truncates first, so an ordinary sheet size stays fully visible. A sheet
   size wider than about 40% of the row ellipsizes rather than pushing **View nest** off the row.
   Offline, dispatch, and unsaved-piece notices scroll with the job card, so a banner
   cannot push Hold, Back to jobs, or that keypad off the locked screen. The action grid stays
-  put. Join / Leave, Record pieces, Hold, Andon, Suggest, Back to jobs, View nest,
+  put. Join / Leave, Record pieces, Hold / Need Help, Suggest, Back to jobs, View nest,
   Lock station, and a note's More control stay at least 48px. Record pieces auto-finishes
   the step when recorded good reaches the required quantity.
 - **Single-operator kiosk → the CLOCK IN? confirm card.** Under the quantity line, above the

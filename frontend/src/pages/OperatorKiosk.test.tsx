@@ -19,6 +19,7 @@ jest.mock('../services/api', () => ({
     reportOperationProduction: jest.fn(),
     reduceOperationProduction: jest.fn(),
     holdOperation: jest.fn(),
+    raiseAndonCall: jest.fn(),
   },
 }));
 
@@ -271,12 +272,13 @@ describe('OperatorKiosk', () => {
     mockedApi.holdOperation.mockResolvedValue({});
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^hold$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /hold \/ need help/i }));
     expect(screen.getByTestId('kiosk-hold-confirm')).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Machine down' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Machine Down' }));
+    fireEvent.click(screen.getByTestId('kiosk-hold-only'));
     // The confirm CTA echoes the selected reason.
-    expect(screen.getByTestId('kiosk-hold-confirm')).toHaveTextContent(/place on hold — machine down/i);
+    expect(screen.getByTestId('kiosk-hold-confirm')).toHaveTextContent(/hold only — machine down/i);
     fireEvent.click(screen.getByTestId('kiosk-hold-confirm'));
 
     await waitFor(() =>
@@ -290,6 +292,28 @@ describe('OperatorKiosk', () => {
     expect(mockedApi.holdOperation.mock.calls[0][1]).not.toHaveProperty('note');
   });
 
+  it('Machine Down defaults to paging lead and Jon through the Andon raise', async () => {
+    mockedApi.getMyActiveJob.mockResolvedValue({ active_jobs: [ACTIVE_JOB], active_job: ACTIVE_JOB });
+    mockedApi.raiseAndonCall.mockResolvedValue({});
+    renderKiosk();
+
+    fireEvent.click(await screen.findByRole('button', { name: /hold \/ need help/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Machine Down' }));
+    expect(screen.getByTestId('kiosk-hold-page')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('kiosk-hold-confirm'));
+
+    await waitFor(() =>
+      expect(mockedApi.raiseAndonCall).toHaveBeenCalledWith({
+        operation_id: 31,
+        button: 'tooling_machine',
+        category: 'machine_down',
+        raised_via: 'kiosk',
+        source: 'kiosk',
+      })
+    );
+    expect(mockedApi.holdOperation).not.toHaveBeenCalled();
+  });
+
   it('the catch-all "Other" hold sends a stub note so the backend still files a blocker', async () => {
     // Backend only files a WorkOrderBlocker when the hold carries a note OR a
     // non-OTHER category; a category-only "other" hold would silently skip it.
@@ -297,7 +321,7 @@ describe('OperatorKiosk', () => {
     mockedApi.holdOperation.mockResolvedValue({});
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^hold$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /hold \/ need help/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Other' }));
     fireEvent.click(screen.getByTestId('kiosk-hold-confirm'));
 
@@ -381,14 +405,15 @@ describe('OperatorKiosk', () => {
     let resolveHold: (value: unknown) => void = () => undefined;
     mockedApi.holdOperation.mockImplementation(
       () =>
-        new Promise((resolve) => {
+        new Promise(resolve => {
           resolveHold = resolve;
         })
     );
     renderKiosk();
 
-    fireEvent.click(await screen.findByRole('button', { name: /^hold$/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Machine down' }));
+    fireEvent.click(await screen.findByRole('button', { name: /hold \/ need help/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Machine Down' }));
+    fireEvent.click(screen.getByTestId('kiosk-hold-only'));
     fireEvent.click(screen.getByTestId('kiosk-hold-confirm'));
 
     // Mid-mutation: logging out now would 401 the in-flight write and bounce
@@ -438,7 +463,7 @@ describe('OperatorKiosk', () => {
       const report = await screen.findByRole('button', { name: /record pieces/i });
       expect(report).toBeEnabled();
       expect(screen.queryByRole('button', { name: /^complete op$/i })).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /^hold$/i })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /hold \/ need help/i })).toBeEnabled();
 
       await goOffline();
 
@@ -446,7 +471,7 @@ describe('OperatorKiosk', () => {
       expect(await screen.findByText(/actions are disabled until the connection is restored/i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /record pieces/i })).toBeDisabled();
       expect(screen.queryByRole('button', { name: /^complete op$/i })).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /^hold$/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /hold \/ need help/i })).toBeDisabled();
       expect(screen.getByTestId('kiosk-active-keep-open')).toBeDisabled();
     });
 

@@ -25,6 +25,7 @@ jest.mock('../services/kioskStationClient', () => {
     reduceProduction: jest.fn(),
     completeOperation: jest.fn(),
     holdOperation: jest.fn(),
+    raiseAndonCall: jest.fn(),
   };
 });
 
@@ -39,8 +40,22 @@ const STATION = {
 };
 
 const ROSTER = [
-  { time_entry_id: 501, user_id: 11, operator_name: 'Bob T', employee_id: 'E011', entry_type: 'run', clock_in: '2026-07-02T15:00:00Z' },
-  { time_entry_id: 502, user_id: 12, operator_name: 'Charlie M', employee_id: 'E012', entry_type: 'run', clock_in: '2026-07-02T16:22:00Z' },
+  {
+    time_entry_id: 501,
+    user_id: 11,
+    operator_name: 'Bob T',
+    employee_id: 'E011',
+    entry_type: 'run',
+    clock_in: '2026-07-02T15:00:00Z',
+  },
+  {
+    time_entry_id: 502,
+    user_id: 12,
+    operator_name: 'Charlie M',
+    employee_id: 'E012',
+    entry_type: 'run',
+    clock_in: '2026-07-02T16:22:00Z',
+  },
 ];
 
 const ITEM = {
@@ -86,7 +101,7 @@ function unlockedStation() {
 
 /** Type a badge on the window (wedge scanner) and hit Enter. */
 function scanBadge(id: string) {
-  id.split('').forEach((key) => fireEvent.keyDown(window, { key }));
+  id.split('').forEach(key => fireEvent.keyDown(window, { key }));
   fireEvent.keyDown(window, { key: 'Enter' });
 }
 
@@ -113,7 +128,7 @@ describe('CrewStationKiosk', () => {
     // Queue must not load before the PIN session exists.
     expect(mocked.getQueue).not.toHaveBeenCalled();
 
-    ['1', '2', '3', '4'].forEach((d) => fireEvent.click(screen.getByTestId(`crew-pin-key-${d}`)));
+    ['1', '2', '3', '4'].forEach(d => fireEvent.click(screen.getByTestId(`crew-pin-key-${d}`)));
     fireEvent.click(screen.getByRole('button', { name: /unlock/i }));
 
     await waitFor(() => expect(mocked.stationLogin).toHaveBeenCalledWith(3, '1234'));
@@ -126,7 +141,7 @@ describe('CrewStationKiosk', () => {
     mocked.stationLogin.mockRejectedValue(new KioskApiError(401, 'Invalid station or PIN', 'Invalid station or PIN'));
     renderKiosk();
 
-    ['9', '9', '9', '9'].forEach((d) => fireEvent.click(screen.getByTestId(`crew-pin-key-${d}`)));
+    ['9', '9', '9', '9'].forEach(d => fireEvent.click(screen.getByTestId(`crew-pin-key-${d}`)));
     fireEvent.click(screen.getByRole('button', { name: /unlock/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid station or PIN');
@@ -222,7 +237,9 @@ describe('CrewStationKiosk', () => {
   it('400 "already clocked in" surfaces as an info toast and refreshes the roster', async () => {
     unlockedStation();
     mocked.mintBadgeToken.mockResolvedValue(ALICE_MINT);
-    mocked.clockIn.mockRejectedValue(new KioskApiError(400, 'Already clocked in to this operation', 'Already clocked in to this operation'));
+    mocked.clockIn.mockRejectedValue(
+      new KioskApiError(400, 'Already clocked in to this operation', 'Already clocked in to this operation')
+    );
     renderKiosk();
 
     await openJobDetail();
@@ -255,7 +272,9 @@ describe('CrewStationKiosk', () => {
     // per piece and that cannot deliver one tap per finished part.
     unlockedStation();
     mocked.mintBadgeToken.mockResolvedValue(ALICE_MINT);
-    mocked.reportProduction.mockRejectedValueOnce(new KioskApiError(400, 'Operation is on hold', 'Operation is on hold'));
+    mocked.reportProduction.mockRejectedValueOnce(
+      new KioskApiError(400, 'Operation is on hold', 'Operation is on hold')
+    );
     mocked.reportProduction.mockResolvedValueOnce({});
     renderKiosk();
 
@@ -339,7 +358,8 @@ describe('CrewStationKiosk', () => {
   it('CORRECT OVER-COUNT: a server refusal shows verbatim and preserves the entered correction', async () => {
     unlockedStation();
     mocked.mintBadgeToken.mockResolvedValue(BOB_MINT);
-    const refusal = 'You can only remove up to the 1 piece(s) you recorded on this clock-in; ask a supervisor to correct more.';
+    const refusal =
+      'You can only remove up to the 1 piece(s) you recorded on this clock-in; ask a supervisor to correct more.';
     mocked.reduceProduction.mockRejectedValue(new KioskApiError(400, refusal, refusal));
     renderKiosk();
 
@@ -399,18 +419,19 @@ describe('CrewStationKiosk', () => {
     expect(await screen.findByText(/Saved by Bob T — operation completed/i)).toBeInTheDocument();
   });
 
-  it('HOLD requires a reason, then a badge signature, and files the blocker category', async () => {
+  it('HOLD / NEED HELP requires a reason, then a badge signature, and files the blocker category', async () => {
     unlockedStation();
     mocked.mintBadgeToken.mockResolvedValue(ALICE_MINT);
     mocked.holdOperation.mockResolvedValue({});
     renderKiosk();
 
     await openJobDetail();
-    fireEvent.click(screen.getByRole('button', { name: /^hold$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /hold \/ need help/i }));
 
-    // No badge panel until a reason is chosen.
     expect(screen.queryByText(/enter Employee ID to hold/i)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Machine down' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Machine Down' }));
+    fireEvent.click(screen.getByTestId('kiosk-hold-only'));
+    fireEvent.click(screen.getByTestId('kiosk-hold-confirm'));
     expect(await screen.findByText(/enter Employee ID to hold/i)).toBeInTheDocument();
 
     scanBadge('E013');
@@ -469,7 +490,7 @@ describe('CrewStationKiosk', () => {
       let resolveStalePoll: (value: typeof QUEUE_RES) => void = () => undefined;
       mocked.getQueue.mockImplementationOnce(
         () =>
-          new Promise((resolve) => {
+          new Promise(resolve => {
             resolveStalePoll = resolve;
           })
       );
@@ -485,7 +506,14 @@ describe('CrewStationKiosk', () => {
             ...ITEM,
             roster: [
               ...ROSTER,
-              { time_entry_id: 503, user_id: 13, operator_name: 'Alice W', employee_id: 'E013', entry_type: 'run', clock_in: '2026-07-02T17:00:00Z' },
+              {
+                time_entry_id: 503,
+                user_id: 13,
+                operator_name: 'Alice W',
+                employee_id: 'E013',
+                entry_type: 'run',
+                clock_in: '2026-07-02T17:00:00Z',
+              },
             ],
           },
         ],
@@ -522,7 +550,7 @@ describe('CrewStationKiosk', () => {
 
       expect(await screen.findByText(/actions are disabled until the connection is restored/i)).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /record pieces/i })).toBeDisabled();
-      expect(screen.getByRole('button', { name: /^hold$/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /hold \/ need help/i })).toBeDisabled();
       expect(screen.queryByRole('button', { name: /^complete$/i })).not.toBeInTheDocument();
       // Last-known queue data is retained (job detail still on screen).
       expect(screen.getByRole('region', { name: /job detail/i })).toBeInTheDocument();

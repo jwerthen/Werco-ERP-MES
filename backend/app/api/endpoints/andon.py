@@ -106,6 +106,8 @@ def raise_andon_call(
             raised_via=data.raised_via,
             source=data.source.value if data.source is not None else None,
             audit=audit,
+            category=data.category.value if data.category is not None else None,
+            note=data.note,
         )
         db.commit()
         db.refresh(blocker)

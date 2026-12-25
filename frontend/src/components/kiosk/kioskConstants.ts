@@ -92,6 +92,59 @@ export const HOLD_REASONS: KioskReason[] = [
 ];
 
 /**
+ * Unified HOLD / NEED HELP reasons on Operator Kiosk and Crew Station.
+ * `need_supervisor` is a UI tile only — it files as `other` with a clear note,
+ * because WorkOrderBlockerCategory has no supervisor member and this change
+ * adds no migration.
+ */
+export const HOLD_NEED_HELP_REASONS: KioskReason[] = [
+  { value: 'material_missing', label: 'Material Missing' },
+  { value: 'machine_down', label: 'Machine Down' },
+  { value: 'tooling_missing', label: 'Tooling Missing' },
+  { value: 'quality_hold', label: 'Quality Hold' },
+  { value: 'labor_unavailable', label: 'Labor Unavailable' },
+  { value: 'engineering_question', label: 'Engineering Question' },
+  { value: 'previous_operation', label: 'Previous Operation' },
+  { value: 'other', label: 'Other' },
+  { value: 'need_supervisor', label: 'Need Supervisor / Lead' },
+];
+
+const PAGE_LEAD_DEFAULT_REASONS = new Set([
+  'material_missing',
+  'machine_down',
+  'tooling_missing',
+  'quality_hold',
+  'need_supervisor',
+]);
+
+export function defaultPageLeadAndJon(reason: string): boolean {
+  return PAGE_LEAD_DEFAULT_REASONS.has(reason);
+}
+
+export function blockerCategoryForNeedHelp(reason: string): string {
+  return reason === 'need_supervisor' ? 'other' : reason;
+}
+
+/** Note sent with a kiosk hold / page so every confirm files a blocker. */
+export function noteForNeedHelp(reason: string, note: string): string {
+  const trimmed = note.trim();
+  if (trimmed) return trimmed;
+  if (reason === 'need_supervisor') return 'Need Supervisor / Lead';
+  if (reason === 'other') return 'Other (reported at kiosk)';
+  return '';
+}
+
+/** Legacy Andon button kept on the raise payload so older clients stay valid. */
+export function andonButtonForNeedHelp(
+  reason: string
+): 'material' | 'tooling_machine' | 'quality_drawing' | 'supervisor' {
+  if (reason === 'material_missing') return 'material';
+  if (reason === 'quality_hold' || reason === 'engineering_question') return 'quality_drawing';
+  if (reason === 'machine_down' || reason === 'tooling_missing') return 'tooling_machine';
+  return 'supervisor';
+}
+
+/**
  * Work-center queue row as returned by GET /shop-floor/work-center-queue/{id}.
  *
  * Extends `KioskJobInstructions` (types/index.ts): the five written-guidance
@@ -300,7 +353,9 @@ export interface KioskCrewQueueItem extends KioskQueueItem {
 }
 
 /** "37 of 50 · 2 scrap" — the operation-level crew tally line. */
-export function formatCrewTally(item: Pick<KioskCrewQueueItem, 'quantity_complete' | 'quantity_ordered' | 'quantity_scrapped'>): string {
+export function formatCrewTally(
+  item: Pick<KioskCrewQueueItem, 'quantity_complete' | 'quantity_ordered' | 'quantity_scrapped'>
+): string {
   const done = Number(item.quantity_complete || 0);
   const ordered = Number(item.quantity_ordered || 0);
   const scrap = Number(item.quantity_scrapped || 0);
@@ -315,7 +370,7 @@ export function formatElapsed(clockInIso: string, nowMs: number): string {
   const h = Math.floor(totalSeconds / 3600);
   const m = Math.floor((totalSeconds % 3600) / 60);
   const s = totalSeconds % 60;
-  return [h, m, s].map((n) => String(n).padStart(2, '0')).join(':');
+  return [h, m, s].map(n => String(n).padStart(2, '0')).join(':');
 }
 
 /** h:mm elapsed (e.g. "2:10") — the compact form the COMPLETE confirm dialog uses. */

@@ -179,8 +179,9 @@ ROLE_CARDS = [
                 "the server refuses scrap without one.",
                 "Record process steps as you go — the “Steps 2/6” chip tracks required vs. recorded.",
                 "When recorded <b>good</b> pieces reach the quantity the step needs, the step finishes itself. Scrap does not finish it. Sign-out leaves remaining quantity for the next operator.",
-                "Stuck? <b>HOLD</b> — pick the blocker category (material, machine, tooling, quality...). "
-                "A supervisor resumes it from the desktop; there is no resume button on the kiosk.",
+                "Stuck? <b>HOLD / NEED HELP</b> — pick why the job is stopping, then choose whether to "
+                "page the lead and Jon now or hold only. A supervisor resumes it from the desktop; "
+                "there is no resume button on the kiosk.",
             ]),
             ("Fix a mistake", "bullets", [
                 "Never retype over a recorded value. Tap <b>CORRECT</b>: give a reason plus the new value. "
@@ -226,7 +227,7 @@ ROLE_CARDS = [
                 "job, can save them. Do not try to absorb them into your own count; ask them to enter their Employee ID, or have "
                 "a supervisor record the pieces in the office.",
                 "RECORD PIECES and STEPS ask for your Employee ID <b>up front</b> and then record everything under "
-                "that name (“Recording as {your name}”); HOLD finishes with an Employee ID confirmation instead.",
+                "that name (“Recording as {your name}”); HOLD / NEED HELP finishes with an Employee ID confirmation instead.",
                 "Recording pieces: tap <b>+1 PIECE</b> as each part comes off — it saves itself after about "
                 "5 seconds, and there is an <b>UNDO −1</b> button until it does. Keying a count and tapping RECORD "
                 "still works for a batch. Once the lane says recorded, the fix is CORRECT OVER-COUNT, not an undo.",
