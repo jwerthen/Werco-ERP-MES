@@ -125,7 +125,7 @@ beforeEach(() => {
 });
 
 describe('CrewStationKiosk — Suggest', () => {
-  it('sits on the job detail screen with HOLD and Andon', async () => {
+  it('sits on the job detail screen with HOLD / NEED HELP and Suggest', async () => {
     renderKiosk();
     // The work-order card is not on screen while "Loading queue…" is up.
     // Wait for that line to leave and the card to render before clicking.
@@ -139,11 +139,10 @@ describe('CrewStationKiosk — Suggest', () => {
     );
     await userEvent.click(card);
     const detail = await screen.findByRole('region', { name: /job detail/i });
-    const hold = within(detail).getByRole('button', { name: /^hold$/i });
-    const andon = within(detail).getByRole('button', { name: /^andon$/i });
+    const hold = within(detail).getByRole('button', { name: /hold \/ need help/i });
     const suggest = within(detail).getByRole('button', { name: /^suggest$/i });
-    expect(hold.nextElementSibling).toBe(andon);
-    expect(andon.nextElementSibling).toBe(suggest);
+    expect(hold.nextElementSibling).toBe(suggest);
+    expect(within(detail).queryByRole('button', { name: /^andon$/i })).not.toBeInTheDocument();
   });
 
   it('text first, then the badge: mints for THAT badge and posts with its token, never the station token', async () => {
@@ -258,7 +257,9 @@ describe('CrewStationKiosk — Suggest', () => {
         .mockResolvedValueOnce(BADGE_A)
         .mockResolvedValueOnce(BADGE_A)
         .mockResolvedValueOnce(BADGE_B);
-      mocked.uploadSuggestionPhoto.mockResolvedValueOnce({ document_id: 88 }).mockResolvedValueOnce({ document_id: 89 });
+      mocked.uploadSuggestionPhoto
+        .mockResolvedValueOnce({ document_id: 88 })
+        .mockResolvedValueOnce({ document_id: 89 });
       mocked.suggestPartChange
         .mockRejectedValueOnce(new kioskClient.KioskApiError(409, NO_PART_DETAIL, NO_PART_DETAIL))
         .mockRejectedValueOnce(new kioskClient.KioskApiError(409, NO_PART_DETAIL, NO_PART_DETAIL))
