@@ -83,6 +83,12 @@ export interface ComboBoxProps {
    * number is readable instead of truncated to the cell.
    */
   minPopupWidth?: number;
+  /**
+   * Keep option labels on one line and let the popup grow (up to 42rem) so a
+   * long part number stays fully readable. Default is `truncate`, which keeps
+   * the hint visible on pickers whose labels carry a long description.
+   */
+  nowrapLabels?: boolean;
 }
 
 const OPTION_BASE = 'flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm text-fd-body';
@@ -115,6 +121,7 @@ export function ComboBox({
   footer,
   noResultsLabel = 'No matches',
   minPopupWidth,
+  nowrapLabels = false,
 }: ComboBoxProps) {
   const modalPortal = useModalPortal();
   const generatedId = useId();
@@ -158,7 +165,8 @@ export function ComboBox({
     if (!el) return;
     const box = el.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
-    const maxPopup = Math.min(42 * 16, Math.max(0, window.innerWidth - 16));
+    const maxRem = nowrapLabels ? 42 : 28;
+    const maxPopup = Math.min(maxRem * 16, Math.max(0, window.innerWidth - 16));
     const popupWidth = Math.min(Math.max(box.width, minPopupWidth ?? 0), maxPopup || box.width);
     // `popupWidth` is only the floor. Nowrap labels can grow the popup up to
     // `maxPopup`, so the right-edge clamp has to use the rendered width once
@@ -189,7 +197,7 @@ export function ComboBox({
         ? prev
         : next
     );
-  }, [minPopupWidth]);
+  }, [minPopupWidth, nowrapLabels]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -345,7 +353,9 @@ export function ComboBox({
         left: rect.left,
         minWidth: rect.popupWidth,
       }}
-      className="z-[70] max-w-[min(42rem,calc(100vw-1rem))] border border-fd-line-bright bg-fd-panel shadow-xl"
+      className={`z-[70] ${
+        nowrapLabels ? 'max-w-[min(42rem,calc(100vw-1rem))]' : 'max-w-[min(28rem,calc(100vw-1rem))]'
+      } border border-fd-line-bright bg-fd-panel shadow-xl`}
     >
       <div ref={listRef} id={listId} role="listbox" className="max-h-64 overflow-y-auto py-1">
         {filtered.length === 0 && <p className="px-3 py-2 text-sm text-fd-faint">{noResultsLabel}</p>}
@@ -383,7 +393,7 @@ export function ComboBox({
                   className={`h-3.5 w-3.5 shrink-0 text-fd-blue ${isSelected ? '' : 'invisible'}`}
                   aria-hidden="true"
                 />
-                <span className="whitespace-nowrap">{option.label}</span>
+                <span className={nowrapLabels ? 'whitespace-nowrap' : 'truncate'}>{option.label}</span>
                 {option.hint && <span className="ml-auto shrink-0 text-xs text-fd-faint">{option.hint}</span>}
               </button>
             </React.Fragment>

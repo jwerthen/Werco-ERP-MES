@@ -216,6 +216,7 @@ export default function NestsWithNoAssembly() {
             placeholder="Search assemblies"
             noResultsLabel="No matching main assembly."
             minPopupWidth={560}
+            nowrapLabels
             className="min-w-[22rem]"
           />
           <LoadingButton

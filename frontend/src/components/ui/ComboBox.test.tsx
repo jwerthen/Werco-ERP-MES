@@ -466,11 +466,27 @@ describe('popup width', () => {
         ariaLabel="Sheet part"
         emptyOptionLabel="Pick assembly"
         minPopupWidth={560}
+        nowrapLabels
       />
     );
     const list = openComboBox(trigger());
     expect(within(list).getByRole('option', { name: long })).toHaveTextContent(long);
     expect(within(list).getByText(long).className).not.toMatch(/truncate/);
+  });
+
+  it('truncates a long option label by default so the hint stays visible', () => {
+    const long = 'PN-DESC-1 — Plain washer, zinc-plated fender washer, bag of 100';
+    render(
+      <ComboBox
+        options={[{ value: '8', label: long, hint: 'Purchased COTS' }]}
+        value=""
+        onChange={jest.fn()}
+        ariaLabel="Sheet part"
+      />
+    );
+    const list = openComboBox(trigger());
+    expect(within(list).getByText(long).className).toMatch(/truncate/);
+    expect(within(list).getByText('Purchased COTS')).toBeInTheDocument();
   });
 
   it('shifts left using the rendered popup width when labels grow past the minimum', () => {
@@ -511,6 +527,7 @@ describe('popup width', () => {
           ariaLabel="Sheet part"
           emptyOptionLabel="Pick assembly"
           minPopupWidth={560}
+          nowrapLabels
         />
       );
       openComboBox(trigger());
@@ -567,6 +584,7 @@ describe('popup width', () => {
           ariaLabel="Sheet part"
           emptyOptionLabel="Pick assembly"
           minPopupWidth={560}
+          nowrapLabels
         />
       );
       const input = trigger();

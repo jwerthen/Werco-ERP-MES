@@ -3929,6 +3929,7 @@ export default function WorkOrderDetail() {
                         noResultsLabel="No matching main assembly. Add it on the Parts page first."
                         disabled={savingAssembly}
                         minPopupWidth={420}
+                        nowrapLabels
                         className="input w-full !px-1.5 !py-0.5 !text-sm font-normal scroll-mt-32"
                       />
                     )}
