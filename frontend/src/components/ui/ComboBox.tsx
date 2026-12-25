@@ -160,11 +160,17 @@ export function ComboBox({
     const below = window.innerHeight - box.bottom;
     const maxPopup = Math.min(42 * 16, Math.max(0, window.innerWidth - 16));
     const popupWidth = Math.min(Math.max(box.width, minPopupWidth ?? 0), maxPopup || box.width);
+    // `popupWidth` is only the floor. Nowrap labels can grow the popup up to
+    // `maxPopup`, so the right-edge clamp has to use the rendered width once
+    // the portal is in the document — otherwise a wide list still runs off
+    // the screen after a shift that only accounted for the minimum.
+    const renderedWidth = popupRef.current?.getBoundingClientRect().width ?? 0;
+    const clampWidth = Math.min(Math.max(popupWidth, renderedWidth), maxPopup || popupWidth);
     let left = box.left;
-    if (left + popupWidth > window.innerWidth - 8) {
-      left = Math.max(8, window.innerWidth - 8 - popupWidth);
+    if (left + clampWidth > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - 8 - clampWidth);
     }
-    setRect({
+    const next = {
       top: box.bottom,
       left,
       width: box.width,
@@ -172,7 +178,17 @@ export function ComboBox({
       // Flip above only when there is genuinely more room there, so the popup
       // does not jump upward for a control near the middle of a short viewport.
       flip: below < 220 && box.top > below,
-    });
+    };
+    setRect(prev =>
+      prev &&
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.width === next.width &&
+      prev.popupWidth === next.popupWidth &&
+      prev.flip === next.flip
+        ? prev
+        : next
+    );
   }, [minPopupWidth]);
 
   useLayoutEffect(() => {
@@ -185,6 +201,14 @@ export function ComboBox({
       window.removeEventListener('resize', measure);
     };
   }, [open, measure]);
+
+  // First measure runs before the portal exists, so it can only clamp on the
+  // minimum width. Remeasure once the popup is mounted and its labels have
+  // given it a real width.
+  useLayoutEffect(() => {
+    if (!open || !rect) return;
+    measure();
+  }, [open, rect, measure]);
 
   // Close on an outside pointer press. Both the trigger and the portaled popup
   // count as "inside" — they are far apart in the DOM but one control.

@@ -472,6 +472,58 @@ describe('popup width', () => {
     expect(within(list).getByRole('option', { name: long })).toHaveTextContent(long);
     expect(within(list).getByText(long).className).not.toMatch(/truncate/);
   });
+
+  it('shifts left using the rendered popup width when labels grow past the minimum', () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1000, configurable: true });
+    const box = (partial: Partial<DOMRect>): DOMRect =>
+      ({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 0,
+        right: 0,
+        width: 0,
+        height: 0,
+        toJSON: () => ({}),
+        ...partial,
+      }) as DOMRect;
+    const rectSpy = jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this.getAttribute('role') === 'combobox') {
+        return box({ left: 720, width: 200, top: 80, bottom: 110, right: 920, height: 30 });
+      }
+      // The portaled popup grows past minPopupWidth to fit the nowrap label.
+      if (this.classList.contains('z-[70]')) {
+        return box({ width: 672, height: 200 });
+      }
+      return box({});
+    });
+
+    try {
+      render(
+        <ComboBox
+          options={[{ value: '11', label: 'M3-100S-90S-36PF-B-HSG — Main housing assembly' }]}
+          value=""
+          onChange={jest.fn()}
+          ariaLabel="Sheet part"
+          emptyOptionLabel="Pick assembly"
+          minPopupWidth={560}
+        />
+      );
+      openComboBox(trigger());
+      const popup = comboBoxListbox(trigger()).parentElement as HTMLElement;
+      // Clamping on the 560px floor would leave left at 432 and the 672px
+      // popup would run 104px past the viewport. The rendered width needs 320.
+      expect(popup.style.left).toBe('320px');
+      expect(Number.parseFloat(popup.style.left) + 672).toBeLessThanOrEqual(992);
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+    }
+  });
 });
 
 describe('disabled', () => {
