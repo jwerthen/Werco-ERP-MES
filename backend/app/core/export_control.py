@@ -195,6 +195,8 @@ AI_EXTERNAL_QUERY_PARAMS: Mapping[str, Mapping[str, Optional[FrozenSet[str]]]] =
         "status": _ANY,
         "include_deleted": _ANY,
         "deleted_only": _ANY,
+        # Integer work-order id: a filter over a kept field, same class as other id filters.
+        "eligible_laser_parent_for": _ANY,
     },
     "/work-orders/browse": {
         "skip": _ANY,

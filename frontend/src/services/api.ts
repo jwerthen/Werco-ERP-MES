@@ -2006,6 +2006,8 @@ class ApiService {
     part_id?: number;
     /** Keep COMPLETE / CLOSED / CANCELLED in the list when no `status` is given. */
     all_statuses?: boolean;
+    /** Only parents POST /work-orders/{id}/link-parent would accept for this laser job. */
+    eligible_laser_parent_for?: number;
   }) {
     if (params?.limit) {
       const response = await this.api.get('/work-orders/', {

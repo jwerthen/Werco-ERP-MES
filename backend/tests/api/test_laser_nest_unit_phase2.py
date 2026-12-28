@@ -18,6 +18,7 @@ from app.services.laser_nest_unit_service import UNIT_IS_SUB_ASSEMBLY_DETAIL
 from tests.api.test_laser_nest_parts import (
     COMPANY_A,
     Unit,
+    _next,
     _part,
     api_token_headers,
     headers_for,
@@ -725,3 +726,148 @@ def test_classic_laser_child_clear_stays_cleared_for_every_nest(client, db_sessi
     nest_payloads = [op["laser_nest"] for op in detail.json()["operations"] if op.get("laser_nest")]
     assert nest_payloads
     assert all(payload["nest_units"] == [] for payload in nest_payloads)
+
+
+def _assembly_parent(
+    db: Session,
+    *,
+    wo_status: WorkOrderStatus,
+    part_number: str,
+    part_name: str,
+    customer_name: str,
+    customer_po: str = None,
+    company_id: int = COMPANY_A,
+) -> WorkOrder:
+    part = _part(db, part_number, company_id=company_id, part_type="assembly")
+    part.part_number = part_number
+    part.name = part_name
+    work_order = WorkOrder(
+        work_order_number=f"WO-{part_number}-{_next()}",
+        part_id=part.id,
+        quantity_ordered=1,
+        status=wo_status,
+        priority=3,
+        customer_name=customer_name,
+        customer_po=customer_po,
+        company_id=company_id,
+        work_order_type="production",
+    )
+    db.add(work_order)
+    db.commit()
+    db.refresh(work_order)
+    return work_order
+
+
+def test_eligible_laser_parent_list_matches_link_rules(client, db_session: Session):
+    admin = make_user(db_session)
+    work_center = make_laser_work_center(db_session, COMPANY_A)
+    child = _import_standalone_wo(client, db_session, admin, work_center)
+
+    draft = _assembly_parent(
+        db_session,
+        wo_status=WorkOrderStatus.DRAFT,
+        part_number="M3-80S-70S-30PF-J",
+        part_name="M3-80S-70S-30PF-J-HSG",
+        customer_name="Miratech",
+        customer_po="PO-MIRA-4412",
+    )
+    draft.work_order_number = "WO-20261208-082"
+    db_session.commit()
+    released = _assembly_parent(
+        db_session,
+        wo_status=WorkOrderStatus.RELEASED,
+        part_number="ASM-REL",
+        part_name="Released housing",
+        customer_name="Miratech",
+    )
+    in_progress = _assembly_parent(
+        db_session,
+        wo_status=WorkOrderStatus.IN_PROGRESS,
+        part_number="ASM-IP",
+        part_name="In progress housing",
+        customer_name="Acme",
+    )
+    on_hold = _assembly_parent(
+        db_session,
+        wo_status=WorkOrderStatus.ON_HOLD,
+        part_number="ASM-HOLD",
+        part_name="Held housing",
+        customer_name="Acme",
+    )
+    complete = _assembly_parent(
+        db_session,
+        wo_status=WorkOrderStatus.COMPLETE,
+        part_number="ASM-DONE",
+        part_name="Finished housing",
+        customer_name="Acme",
+    )
+    occupied = make_parent(db_session)
+    other_laser = WorkOrder(
+        work_order_number=f"WO-LASER-{_next()}",
+        part_id=None,
+        parent_work_order_id=occupied.id,
+        work_order_type="laser_cutting",
+        quantity_ordered=1,
+        status=WorkOrderStatus.RELEASED,
+        priority=3,
+        company_id=COMPANY_A,
+    )
+    db_session.add(other_laser)
+    db_session.commit()
+
+    listed = client.get(
+        "/api/v1/work-orders/",
+        headers=headers_for(admin),
+        params={"eligible_laser_parent_for": child["id"], "limit": 5000},
+    )
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    ids = {row["id"] for row in listed.json()}
+    assert {draft.id, released.id, in_progress.id, on_hold.id} <= ids
+    assert complete.id not in ids
+    assert occupied.id not in ids
+    assert child["id"] not in ids
+    housing = next(row for row in listed.json() if row["id"] == draft.id)
+    assert housing["work_order_number"] == "WO-20261208-082"
+    assert housing["part_number"] == "M3-80S-70S-30PF-J"
+    assert housing["part_name"] == "M3-80S-70S-30PF-J-HSG"
+    assert housing["part_type"] == "assembly"
+    assert housing["customer_name"] == "Miratech"
+    assert housing["customer_po"] == "PO-MIRA-4412"
+
+    searched = client.get(
+        "/api/v1/work-orders/",
+        headers=headers_for(admin),
+        params={"eligible_laser_parent_for": child["id"], "search": "Miratech", "limit": 5000},
+    )
+    assert searched.status_code == status.HTTP_200_OK, searched.text
+    searched_ids = {row["id"] for row in searched.json()}
+    assert draft.id in searched_ids
+    assert in_progress.id not in searched_ids
+
+    missing = client.get(
+        "/api/v1/work-orders/",
+        headers=headers_for(admin),
+        params={"eligible_laser_parent_for": 999999, "limit": 10},
+    )
+    assert missing.status_code == status.HTTP_404_NOT_FOUND, missing.text
+
+
+def test_eligible_laser_parent_list_keeps_the_current_parent(client, db_session: Session):
+    admin = make_user(db_session)
+    parent = make_parent(db_session)
+    work_center = make_laser_work_center(db_session, COMPANY_A)
+    child = _import_standalone_wo(client, db_session, admin, work_center)
+    linked = client.post(
+        f"/api/v1/work-orders/{child['id']}/link-parent",
+        headers=headers_for(admin),
+        json={"parent_work_order_id": parent.id},
+    )
+    assert linked.status_code == status.HTTP_200_OK, linked.text
+
+    listed = client.get(
+        "/api/v1/work-orders/",
+        headers=headers_for(admin),
+        params={"eligible_laser_parent_for": child["id"], "limit": 5000},
+    )
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert parent.id in {row["id"] for row in listed.json()}
