@@ -1293,6 +1293,10 @@ ROUTE_EXEMPT = {
         "POST",
         "/api/v1/fabrication-quotes/{quote_id}/actuals",
     ): "a quote-calibration observation (FabricationQuoteActual.observation_json), not a production scrap record",
+    (
+        "POST",
+        "/api/v1/fabrication-quote-catalog/materials",
+    ): "scrap_credit_pct is a quoting material catalog salvage ratio, not a production scrap record",
 }
 # Hank's task door takes free-form ``input``; its scrap field lives in the task KIND.
 HANK_SCRAP_KINDS = {"report_production": "TestHankProductionTask"}
@@ -1303,6 +1307,7 @@ MCP_EXEMPT = {
     "create_bom": ROUTE_EXEMPT[("POST", "/api/v1/bom/")],
     "update_bom_item": ROUTE_EXEMPT[("PUT", "/api/v1/bom/items/{item_id}")],
     "record_actuals": ROUTE_EXEMPT[("POST", "/api/v1/fabrication-quotes/{quote_id}/actuals")],
+    "save_quote_catalog_material": ROUTE_EXEMPT[("POST", "/api/v1/fabrication-quote-catalog/materials")],
 }
 
 
