@@ -21,6 +21,7 @@ from app.services.quote_send_gate import (
     assert_quote_printable,
     assert_quote_sendable,
     normalize_line_revision,
+    quote_revision_snapshot,
     refuse_na_on_drawn_parts,
 )
 
@@ -573,17 +574,20 @@ def update_quote(
             extra_data=extra_data,
         )
     if new_status != previous_status:
+        status_extra: Dict[str, Any] = {
+            # "edit": a content edit reset an issued-for-review quote to DRAFT and cleared
+            # its approval stamp. "status_update": the caller asked for this status.
+            "source": "edit" if content_keys else "status_update",
+        }
+        if quote.status in (QuoteStatus.SENT, QuoteStatus.ACCEPTED):
+            status_extra["revision_evidence_snapshot"] = quote_revision_snapshot(quote)
         audit.log_status_change(
             "quote",
             quote.id,
             quote.quote_number,
             old_status=previous_status,
             new_status=new_status,
-            extra_data={
-                # "edit": a content edit reset an issued-for-review quote to DRAFT and cleared
-                # its approval stamp. "status_update": the caller asked for this status.
-                "source": "edit" if content_keys else "status_update",
-            },
+            extra_data=status_extra,
         )
 
     # Phase 0 always-on AI: capture win/loss/expired outcomes on status change.
@@ -642,7 +646,11 @@ def send_quote(
             quote.quote_number,
             old_status=previous_status,
             new_status=QuoteStatus.SENT.value,
-            extra_data={"source": "send", "customer_message_dispatched": False},
+            extra_data={
+                "source": "send",
+                "customer_message_dispatched": False,
+                "revision_evidence_snapshot": quote_revision_snapshot(quote),
+            },
         )
     db.commit()
 

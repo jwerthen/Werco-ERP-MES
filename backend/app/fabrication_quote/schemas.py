@@ -66,11 +66,31 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
+class FieldProvenance(StrictModel):
+    """Typed provenance replacing free-text-only self-asserted evidence (Quoting Redo PR A)."""
+
+    origin: Literal[
+        "deterministic_geometry",
+        "catalog_rate",
+        "ai_extracted",
+        "human_verified",
+        "uncalibrated_guardrail",
+    ]
+    status: Literal["verified", "proposed", "abstained", "unknown"] = "proposed"
+    extractor_version: str | None = Field(default=None, max_length=120)
+    source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    rate_book_key: str | None = Field(default=None, max_length=36)
+    rate_book_revision: int | None = Field(default=None, ge=1)
+    material_catalog_key: str | None = Field(default=None, max_length=36)
+    material_catalog_revision: int | None = Field(default=None, ge=1)
+
+
 class Evidence(StrictModel):
     reviewed: bool = False
     source: str | None = Field(default=None, min_length=1, max_length=2000)
     status: Literal["assumption", "measured", "validated"] = "assumption"
     note: str | None = Field(default=None, max_length=4000)
+    provenance: FieldProvenance | None = None
 
 
 class PartDefinition(StrictModel):
@@ -152,6 +172,18 @@ class WeldRecipe(StrictModel):
     weld_length_mm: Amount | None = None
     weld_size_mm: Positive | None = None
     travel_speed_mm_per_second: Positive | None = None
+    # Optional operator arc-on duty factor in (0, 1] (e.g. 0.40 manual MIG/TIG per Q-C/Q-J).
+    # Omitted/None preserves legacy 1.0 behavior for backward compatibility.
+    arc_on_factor: (
+        Annotated[
+            Decimal,
+            BeforeValidator(_decimal_input),
+            Field(gt=0, le=Decimal("1"), max_digits=10, decimal_places=6, allow_inf_nan=False),
+        ]
+        | None
+    ) = None
+    # Optional explicit fit-up/tack seconds per part (Q-C/Q-J: fit-up often rivals arc time).
+    fitup_seconds: Amount | None = None
     nonweld_labor_seconds: Amount | None = Field(
         default=None,
         description="Elapsed nonwelding attended time per crew member; crew_size applies to arc and nonwelding time.",

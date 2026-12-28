@@ -160,12 +160,40 @@ def source_issues(plan: QuotePlan, files):
     return issues
 
 
+def package_identity_hash(calculation: dict, files=None) -> str:
+    """Complete package digest covering engine version, plan input hash, date, and attached files.
+
+    Fixes Q-A Red Flag #6: ``input_hash`` hashes only the plan, whereas two quotes with
+    different source attachments or parser analyses must never share a package identity.
+    """
+    file_entries = []
+    if files is not None:
+        for file in sorted(files, key=lambda f: (str(f.get("id", "")), str(f.get("sha256", "")))):
+            file_entries.append(
+                {
+                    "id": file.get("id"),
+                    "sha256": file.get("sha256"),
+                    "units_override": file.get("units_override"),
+                    "analysis_sha256": digest(file.get("analysis")),
+                }
+            )
+    return digest(
+        {
+            "engine_version": calculation.get("engine_version"),
+            "input_hash": calculation.get("input_hash"),
+            "as_of": calculation.get("as_of"),
+            "files": file_entries,
+        }
+    )
+
+
 def calculate(plan, files=None, as_of=None):
     result = evaluate_plan(plan, as_of=as_of or date.today())
     if files is not None:
         issues = source_issues(plan, files) + nest_issues(plan, files, result)
         result["issues"] = result.get("issues", []) + issues
         result["can_approve"] = result.get("can_approve", False) and not issues
+    result["package_identity_hash"] = package_identity_hash(result, files)
     return result
 
 
@@ -506,8 +534,18 @@ def handoff(db, company_id, user, quote_id, expected_revision):
     if row.status != "approved":
         raise HTTPException(409, "Approve the estimate before creating the ERP quote")
     # Validate freshness at handoff, but never silently replace an approved cost.
+    # Also guard against engine_version or package_identity_hash drift even when totals match
+    # (fixes Q-A Red Flags #5 and #6).
     fresh = calculate(QuotePlan.model_validate(row.plan_json), files_for(db, row))
-    if not fresh["can_approve"] or fresh["totals"] != row.calculation_json["totals"]:
+    approved_calc = row.calculation_json
+    approved_engine_version = approved_calc.get("engine_version")
+    approved_pkg_hash = approved_calc.get("package_identity_hash")
+    if (
+        not fresh["can_approve"]
+        or fresh["totals"] != approved_calc["totals"]
+        or (approved_engine_version is not None and fresh.get("engine_version") != approved_engine_version)
+        or (approved_pkg_hash is not None and fresh.get("package_identity_hash") != approved_pkg_hash)
+    ):
         raise HTTPException(409, "The approved pricing needs a new review before handoff")
     if row.plan_json.get("currency") != "USD":
         raise HTTPException(
