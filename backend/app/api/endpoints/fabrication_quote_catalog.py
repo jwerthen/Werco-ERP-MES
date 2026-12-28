@@ -67,7 +67,7 @@ def save_rate_book(
 
 
 @router.get("/materials")
-def list_materials(
+def list_quote_catalog_materials(
     material_family: str | None = Query(default=None, max_length=64),
     alloy: str | None = Query(default=None, max_length=64),
     stocked_only: bool = Query(default=False),
@@ -91,7 +91,7 @@ def list_materials(
 
 
 @router.get("/materials/{key}/revisions")
-def list_material_revisions(
+def list_quote_catalog_material_revisions(
     key: UUID,
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=100, ge=1, le=200),
@@ -103,7 +103,7 @@ def list_material_revisions(
 
 
 @router.post("/materials")
-def save_material(
+def save_quote_catalog_material(
     value: SaveFabricationMaterialCatalogItem,
     db: Session = Depends(get_db),
     user: User = Depends(write_user),

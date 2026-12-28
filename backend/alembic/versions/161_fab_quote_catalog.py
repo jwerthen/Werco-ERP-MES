@@ -1,6 +1,6 @@
 """Create append-only fabrication rate books and normalized material catalog.
 
-Revision ID: 161_fabrication_rate_books_and_material_catalog
+Revision ID: 161_fab_quote_catalog
 Revises: 160_auth_cache_generations
 """
 
@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "161_fabrication_rate_books_and_material_catalog"
+revision = "161_fab_quote_catalog"
 down_revision = "160_auth_cache_generations"
 branch_labels = None
 depends_on = None
