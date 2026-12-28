@@ -114,18 +114,24 @@ const NO_DATA_TONE = { text: 'text-slate-400', bg: 'bg-fd-raised/40 border-fd-li
  * All four indices are ALSO nullable on `CapabilityResponse`, and `null >= 1.33` is
  * false, so a missing index used to render as red "Not Capable" — a false failing claim.
  */
-const capabilityTone = (value: number | null | undefined) => {
+const capabilityTone = (value: number | null | undefined, studyInvalid = false) => {
   if (value === null || value === undefined || !Number.isFinite(value)) return NO_DATA_TONE;
+  if (studyInvalid) {
+    return { text: 'text-fd-amber', bg: 'bg-fd-amber/10 border-fd-amber/30', label: 'Study invalid' };
+  }
   if (value >= 1.33) return { text: 'text-fd-green', bg: 'bg-fd-green/10 border-fd-green/30', label: 'Capable' };
   if (value >= 1.0) return { text: 'text-fd-amber', bg: 'bg-fd-amber/10 border-fd-amber/30', label: 'Marginal' };
   return { text: 'text-fd-red', bg: 'bg-fd-red/10 border-fd-red/30', label: 'Not Capable' };
 };
 
 /** Cp / Pp: a real number, but not a capability verdict. Stated, not colour-coded. */
-const spreadOnlyTone = (value: number | null | undefined) => {
+const spreadOnlyTone = (value: number | null | undefined, _studyInvalid = false) => {
   if (value === null || value === undefined || !Number.isFinite(value)) return NO_DATA_TONE;
   return { text: 'text-slate-200', bg: 'bg-fd-raised/40 border-fd-line', label: 'Spread only' };
 };
+
+const formatRecommendedChart = (chart: string | null | undefined): string =>
+  chart ? chart.replace(/_/g, ' ') : '';
 
 const CAPABILITY_TILES = [
   { label: 'Cp', key: 'cp' as const, tone: spreadOnlyTone },
@@ -1053,15 +1059,39 @@ const SPC = () => {
                     className="xl:col-span-4"
                     bodyClassName="lg:max-h-none"
                   >
-                    {/* Only Cpk/Ppk carry a capability verdict. Cp/Pp ignore centring, so a
-                        badly off-centre process can show a high Cp and a failing Cpk at
-                        once -- and the server's own verdict is `is_capable = cpk >= 1.33`.
-                        Colouring a Cp tile green "Capable" would print a claim the quality
-                        system does not make, next to "Not Capable" on the Cpk tile. */}
+                    {/* Only Cpk/Ppk carry a capability verdict, and only when the study passed
+                        stability/normality/independence/sample-size guardrails. Cp/Pp ignore
+                        centring so they stay spread-only; an invalid study must never render
+                        a green "Capable" tile even if a raw Cpk ratio exceeds 1.33. */}
+                    {capability.study_valid === false && (
+                      <div
+                        role="alert"
+                        className="mb-3 rounded-sm border border-fd-amber/40 bg-fd-amber/10 p-2.5 text-xs text-fd-amber"
+                      >
+                        <p className="font-semibold">Not valid for capability</p>
+                        {capability.blockers && capability.blockers.length > 0 && (
+                          <ul className="mt-1 list-disc pl-4 space-y-0.5 text-[11px] text-slate-200">
+                            {capability.blockers.map((blocker) => (
+                              <li key={blocker} className="break-words">
+                                {blocker}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {capability.recommended_chart && (
+                          <p className="mt-1.5 text-[11px] text-slate-300">
+                            Recommended chart:{' '}
+                            <span className="font-mono text-slate-100">
+                              {formatRecommendedChart(capability.recommended_chart)}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-2">
                       {CAPABILITY_TILES.map((item) => {
                         const value = capability[item.key];
-                        const tone = item.tone(value);
+                        const tone = item.tone(value, capability.study_valid === false);
                         return (
                           <div
                             key={item.label}
@@ -1076,10 +1106,70 @@ const SPC = () => {
                         );
                       })}
                     </div>
+                    {(capability.sigma_within != null ||
+                      capability.cpk_ci95_lower != null ||
+                      capability.ppm_point != null ||
+                      (capability.study_valid !== false && capability.recommended_chart)) && (
+                      <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-sm border border-fd-line bg-fd-raised/30 p-2 text-[11px] tabular-nums">
+                        {capability.sigma_within != null && (
+                          <div>
+                            <dt className="text-slate-500">Within σ</dt>
+                            <dd className="font-mono text-slate-200">{fmtFixed(capability.sigma_within, 5)}</dd>
+                          </div>
+                        )}
+                        {capability.sigma_overall != null && (
+                          <div>
+                            <dt className="text-slate-500">Overall σ</dt>
+                            <dd className="font-mono text-slate-200">{fmtFixed(capability.sigma_overall, 5)}</dd>
+                          </div>
+                        )}
+                        {capability.cpk_ci95_lower != null && capability.cpk_ci95_upper != null && (
+                          <div className="col-span-2">
+                            <dt className="text-slate-500">Cpk 95% CI</dt>
+                            <dd className="font-mono text-slate-200">
+                              [{fmtFixed(capability.cpk_ci95_lower, 3)}, {fmtFixed(capability.cpk_ci95_upper, 3)}]
+                            </dd>
+                          </div>
+                        )}
+                        {capability.ppm_point != null && (
+                          <div className="col-span-2">
+                            <dt className="text-slate-500">Expected PPM</dt>
+                            <dd className="font-mono text-slate-200">
+                              {fmtFixed(capability.ppm_point, 1)}
+                              {capability.ppm_worst_ci95 != null && (
+                                <span className="text-slate-400">
+                                  {' '}
+                                  (95% upper: {fmtFixed(capability.ppm_worst_ci95, 1)})
+                                </span>
+                              )}
+                            </dd>
+                          </div>
+                        )}
+                        {capability.study_valid !== false && capability.recommended_chart && (
+                          <div className="col-span-2">
+                            <dt className="text-slate-500">Chart</dt>
+                            <dd className="font-mono text-slate-200">
+                              {formatRecommendedChart(capability.recommended_chart)}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    )}
+                    {capability.warnings && capability.warnings.length > 0 && (
+                      <div className="mt-2 rounded-sm border border-fd-line bg-fd-sunken/60 p-2 text-[11px] text-slate-300">
+                        <p className="font-medium text-fd-amber">Supplementary warnings</p>
+                        <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                          {capability.warnings.map((warning) => (
+                            <li key={warning} className="break-words">
+                              {warning}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     <p className="mt-2 text-[10px] text-slate-500">
-                      Cp/Pp measure spread only and carry no capability verdict; the capable / not-capable
-                      call is Cpk-based, matching the server. Pp/Ppk are computed by the server from the
-                      same within-subgroup sigma as Cp/Cpk.
+                      Cp/Cpk use within-subgroup sigma and Pp/Ppk use overall sigma. Cp/Pp measure spread
+                      only; capability requires Cpk ≥ 1.33 on a stable, normal, independent sample (n ≥ 30).
                     </p>
                   </CockpitPanel>
                 )}
