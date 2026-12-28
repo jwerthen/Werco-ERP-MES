@@ -1177,7 +1177,7 @@ checkpoints and reports), spacing policies, and the original-DXF `/sources` atta
 saved revisions. No router mounts that prefix any more, so a request to any of them returns
 **404** (`backend/tests/api/test_quoting_cutover.py` pins it for the drafts, runs and
 buyer-PDF paths). New estimates, including their
-nesting, use `/fabrication-quotes` — see [FABRICATION_QUOTING.md](FABRICATION_QUOTING.md).
+nesting, use `/fabrication-quotes` — see [FABRICATION_QUOTING.md](FABRICATION_QUOTING.md). Read-only quote-to-production variance (`GET /fabrication-quotes/{id}/variance`) and shadow calibration readiness (`GET /fabrication-quotes/analytics/calibration-summary`) require effective `purchasing:view`, are strictly tenant-scoped, and never mutate quotes or rates.
 
 The tables those routes wrote (migrations `101`, `102`, `103` and `105`) are kept as
 historical records; no route, service or job reads or writes them. Their database guards
@@ -16997,7 +16997,7 @@ service makes **no** external call and returns **409**. Write actions are RBAC-g
 | GET | `/analytics/cost-analysis` | Job cost analysis (estimated vs. actual) | Yes |
 | GET | `/analytics/flow` | Measured flow: lead times, queue times, Little's Law, PCE | Admin / Manager / Supervisor |
 | GET | `/analytics/wip-aging` | WIP aging snapshot (open WOs, days since release / in current op) | Admin / Manager / Supervisor |
-| GET | `/analytics/fpy` | First-pass yield / rolled throughput yield by part and work center | Admin / Manager / Supervisor / Quality |
+| GET | `/analytics/fpy` | First-pass yield / rolled throughput yield by part and work center, plus hidden-factory rework labor hours (`productive_labor_hours`, `rework_labor_hours`, `downtime_labor_hours`, `hidden_factory_rework_pct`, `excluded_backfill_import_hours`) and `scrap_reason_coded_pct` | Admin / Manager / Supervisor / Quality |
 | GET | `/analytics/scrap-pareto` | Scrap quantity/cost Pareto by reason code | Admin / Manager / Supervisor / Quality |
 | GET | `/analytics/adoption` | Digital-adoption + hidden-factory metrics | Admin / Manager / Supervisor |
 | GET | `/analytics/predict/delivery/{work_order_id}` | Predicted completion date + per-operation forecast for one work order | Admin / Manager / Supervisor |
