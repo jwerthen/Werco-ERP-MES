@@ -472,6 +472,29 @@ describe('popup width', () => {
     const list = openComboBox(trigger());
     expect(within(list).getByRole('option', { name: long })).toHaveTextContent(long);
     expect(within(list).getByText(long).className).not.toMatch(/truncate/);
+    expect(within(list).getByText(long).className).toMatch(/whitespace-nowrap/);
+    const popup = list.parentElement as HTMLElement;
+    expect(popup.className).toMatch(/max-w-\[calc\(100vw-1rem\)\]/);
+    expect(popup.className).not.toMatch(/42rem/);
+  });
+
+  it('keeps a nowrap label and its hint on one line so a PO is not clipped', () => {
+    const label = 'WO-20261208-082 — M3-80S-70S-30PF-J · M3-80S-70S-30PF-J-HSG (Miratech, Draft)';
+    render(
+      <ComboBox
+        options={[{ value: '7', label, hint: 'PO-MIRA-4412' }]}
+        value=""
+        onChange={jest.fn()}
+        ariaLabel="Parent assembly work order"
+        emptyOptionLabel="No parent assembly"
+        minPopupWidth={560}
+        nowrapLabels
+      />
+    );
+    const list = openComboBox(screen.getByLabelText('Parent assembly work order'));
+    expect(within(list).getByText(label).className).toMatch(/whitespace-nowrap/);
+    expect(within(list).getByText('PO-MIRA-4412').className).toMatch(/whitespace-nowrap/);
+    expect(within(list).getByText('PO-MIRA-4412').className).toMatch(/shrink-0/);
   });
 
   it('truncates a long option label by default so the hint stays visible', () => {
