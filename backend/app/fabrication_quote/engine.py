@@ -82,6 +82,20 @@ def _evaluate(plan, as_of):
                 path + ".source",
                 "Record a source or the basis for an explicit estimator assumption.",
             )
+        if evidence.provenance is not None:
+            if evidence.provenance.status in ("abstained", "unknown"):
+                issue(
+                    "unverified_provenance",
+                    path + ".provenance",
+                    f"Field provenance is {evidence.provenance.status} and requires estimator verification.",
+                )
+            elif evidence.provenance.origin == "uncalibrated_guardrail" and not evidence.reviewed:
+                issue(
+                    "uncalibrated_guardrail_input",
+                    path + ".provenance",
+                    "Input came from an uncalibrated industry guardrail; confirm against shop rates.",
+                    severity="warning",
+                )
 
     def missing(value, path):
         if value is None:
@@ -521,6 +535,68 @@ def _evaluate(plan, as_of):
             "target_margin": _text(plan.target_margin),
         }
     )
+
+    # Additive partial-estimate uncertainty bands & prioritized review tasks (Quoting Redo PR A).
+    # Preserves honest `total_cost = None` when any bucket is unknown while giving estimators
+    # a P50/P80 working draft band and structured exception queue.
+    active_ops = [op for op in plan.operations if active(op.part_id)]
+    has_formed_or_weld = any(op.recipe.kind in ("brake", "weld") for op in active_ops)
+    has_uncalibrated_provenance = any(
+        getattr(row.evidence, "provenance", None) is not None
+        and row.evidence.provenance.origin == "uncalibrated_guardrail"
+        for group in (plan.parts, plan.materials, plan.operations, plan.hardware)
+        for row in group
+    )
+    spread_factor = Decimal("1.05")
+    if has_formed_or_weld:
+        spread_factor += Decimal("0.13")  # Formed/weld variance band (Q-D/Q-J)
+    if has_uncalibrated_provenance:
+        spread_factor += Decimal("0.10")  # Uncalibrated guardrail rate uncertainty
+    if unknown and not structural:
+        spread_factor += Decimal("0.08")  # Extra cushion when partial buckets remain unresolved
+
+    partial_p50_cost = None if structural else known_cost
+    partial_p80_cost = None if structural else known_cost * spread_factor
+    margin_denom = None if plan.target_margin is None else (Decimal("1") - plan.target_margin)
+    partial_p50_price = None if partial_p50_cost is None or margin_denom is None else partial_p50_cost / margin_denom
+    partial_p80_price = None if partial_p80_cost is None or margin_denom is None else partial_p80_cost / margin_denom
+
+    priority_by_code = {
+        "unpriced_input": "high",
+        "missing_recipe_input": "high",
+        "missing_hardware_offer": "high",
+        "stale_or_undated_offer": "high",
+        "forming_review_required": "high",
+        "unverified_provenance": "high",
+        "missing_margin": "medium",
+        "incomplete_part_costing": "medium",
+        "review_required": "low",
+        "source_required": "low",
+        "uncalibrated_guardrail_input": "medium",
+    }
+    review_tasks = [
+        {
+            "code": item["code"],
+            "priority": priority_by_code.get(item["code"], "medium" if item["severity"] == "blocking" else "low"),
+            "severity": item["severity"],
+            "path": item["path"],
+            "reason": item["message"],
+        }
+        for item in issues
+    ]
+
+    partial_estimate = {
+        "is_partial": bool(unknown) and not structural,
+        "unknown_buckets": sorted(unknown),
+        "known_cost": _text(known_cost, money=True),
+        "p50_total_cost": _text(partial_p50_cost, money=True),
+        "p80_total_cost": _text(partial_p80_cost, money=True),
+        "p50_selling_price": _text(partial_p50_price, money=True),
+        "p80_selling_price": _text(partial_p80_price, money=True),
+        "p80_spread_factor": _text(spread_factor),
+        "has_uncalibrated_guardrails": has_uncalibrated_provenance,
+    }
+
     payload = {
         "engine_version": ENGINE_VERSION,
         "as_of": as_of.isoformat(),
@@ -536,6 +612,8 @@ def _evaluate(plan, as_of):
         "currency": plan.currency,
         "can_approve": not any(x["severity"] == "blocking" for x in issues),
         "issues": issues,
+        "review_tasks": review_tasks,
+        "partial_estimate": partial_estimate,
         "demand": (
             [
                 {

@@ -1177,7 +1177,7 @@ checkpoints and reports), spacing policies, and the original-DXF `/sources` atta
 saved revisions. No router mounts that prefix any more, so a request to any of them returns
 **404** (`backend/tests/api/test_quoting_cutover.py` pins it for the drafts, runs and
 buyer-PDF paths). New estimates, including their
-nesting, use `/fabrication-quotes` — see [FABRICATION_QUOTING.md](FABRICATION_QUOTING.md).
+nesting, use `/fabrication-quotes` — see [FABRICATION_QUOTING.md](FABRICATION_QUOTING.md). Effective-dated rate books and normalized sheet/raw material catalogs are managed under `/fabrication-quote-catalog` (`GET/POST /rate-books`, `GET /rate-books/active`, `GET /rate-books/industry-guardrail-template`, `GET /rate-books/{key}/revisions`, `GET/POST /materials`, `GET /materials/{key}/revisions`; reads require `purchasing:view`, writes require `purchasing:create`, all rows append-only immutable and tenant-scoped).
 
 The tables those routes wrote (migrations `101`, `102`, `103` and `105`) are kept as
 historical records; no route, service or job reads or writes them. Their database guards

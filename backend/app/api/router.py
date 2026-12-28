@@ -28,6 +28,7 @@ from app.api.endpoints import (
     engineering_changes,
     errors,
     exports,
+    fabrication_quote_catalog,
     fabrication_quote_profiles,
     fabrication_quotes,
     first_day_checklist,
@@ -172,6 +173,9 @@ api_router.include_router(quotes.router, prefix="/quotes", tags=["Quotes"])
 api_router.include_router(fabrication_quotes.router, prefix="/fabrication-quotes", tags=["Fabrication Quoting"])
 api_router.include_router(
     fabrication_quote_profiles.router, prefix="/fabrication-quote-profiles", tags=["Fabrication Quoting"]
+)
+api_router.include_router(
+    fabrication_quote_catalog.router, prefix="/fabrication-quote-catalog", tags=["Fabrication Quoting"]
 )
 api_router.include_router(users.router, prefix="/users", tags=["Users"])
 api_router.include_router(api_tokens.router, prefix="/api-tokens", tags=["API Tokens"])

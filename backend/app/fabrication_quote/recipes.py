@@ -105,8 +105,10 @@ def evaluate_recipe(recipe: Recipe) -> RecipeTime:
         speed = need(recipe.travel_speed_mm_per_second, "travel_speed_mm_per_second")
         nonlabor = need(recipe.nonweld_labor_seconds, "nonweld_labor_seconds")
         nonmachine = need(recipe.nonweld_machine_seconds, "nonweld_machine_seconds")
-        arc = None if length is None or speed is None else length / speed
-        labor = None if arc is None or nonlabor is None else (arc + nonlabor) * Decimal(recipe.crew_size)
-        machine = None if arc is None or nonmachine is None else arc + nonmachine
+        factor = recipe.arc_on_factor if recipe.arc_on_factor is not None else Decimal("1")
+        fitup = recipe.fitup_seconds if recipe.fitup_seconds is not None else ZERO
+        arc = None if length is None or speed is None else (length / speed) / factor
+        labor = None if arc is None or nonlabor is None else (arc + fitup + nonlabor) * Decimal(recipe.crew_size)
+        machine = None if arc is None or nonmachine is None else arc + fitup + nonmachine
         return RecipeTime(labor, machine, issues)
     raise TypeError("Unsupported recipe")
