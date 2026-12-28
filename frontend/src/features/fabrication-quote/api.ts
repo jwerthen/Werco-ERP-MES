@@ -1,5 +1,5 @@
 import api from '../../services/api';
-import type { ActualObservation, CalculationResult, ProcessProfile, ProcessProfileWrite, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary } from './types';
+import type { ActualObservation, CalculationResult, CommercialTerms, DueDatePromiseResult, ProcessProfile, ProcessProfileWrite, QuantityTier, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary, SaveCommercialTermsPayload } from './types';
 
 const base = '/fabrication-quotes';
 export const fabricationQuoteApi = {
@@ -27,4 +27,8 @@ export const fabricationQuoteApi = {
   export: (id: number) => api.request<Record<string, unknown>>({ method: 'GET', url: `${base}/${id}/export` }),
   actuals: (id: number) => api.request<{ items: Record<string, unknown>[] }>({ method: 'GET', url: `${base}/${id}/actuals` }),
   addActual: (id: number, observation: ActualObservation) => api.request<Record<string, unknown>>({ method: 'POST', url: `${base}/${id}/actuals`, data: observation }),
+  commercial: (id: number) => api.request<CommercialTerms>({ method: 'GET', url: `${base}/${id}/commercial` }),
+  saveCommercial: (id: number, data: SaveCommercialTermsPayload) => api.request<CommercialTerms>({ method: 'PUT', url: `${base}/${id}/commercial`, data }),
+  computeDueDatePromise: (id: number, data: { engineering_days?: number; material_procurement_days?: number; outside_service_days?: number; include_contingent_rfq?: boolean; buffer_factor?: number }) => api.request<DueDatePromiseResult>({ method: 'POST', url: `${base}/${id}/due-date-promise`, data }),
+  computeQuantityTiers: (id: number, quantities: string[]) => api.request<{ quote_id: number; currency: string; quantity_tiers: QuantityTier[] }>({ method: 'POST', url: `${base}/${id}/quantity-tiers/compute`, data: { quantities } }),
 };

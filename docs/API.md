@@ -14173,6 +14173,16 @@ the public paths are `/eco/eco/…`.
 Customer quotes (`app/api/endpoints/quotes.py`). There is no create endpoint: an ERP quote is created
 when an estimate is approved and handed off in Fabrication Quoting (`/fabrication-quotes`).
 
+Fabrication Quoting commercial layer & load-aware due-date promising endpoints (`app/api/endpoints/fabrication_quote_commercial.py`):
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| GET | `/fabrication-quotes/analytics/commercial-summary` | Tenant-scoped commercial KPIs: disposition counts, win rate %, RFQ-type breakdown, loss reasons, average lost price delta %, weighted open pipeline value, and total contingent-RFQ shop hours | Yes (`purchasing:view`) |
+| GET | `/fabrication-quotes/{quote_id}/commercial` | Fetch persisted commercial terms, quantity/lead-time tiers, win/loss disposition, and due-date promise snapshot | Yes (`purchasing:view`) |
+| PUT | `/fabrication-quotes/{quote_id}/commercial` | Persist commercial terms, quantity/lead-time tiers, RFQ type, win probability, and win/loss disposition (optimistic `expected_version`, audited; requires `loss_reason` when `disposition="lost"`) | Yes (`purchasing:view`, `purchasing:create`) |
+| POST | `/fabrication-quotes/{quote_id}/due-date-promise` | Compute load-aware + contingent-RFQ Standard/Expedite/Rush lead-time tiers and work-center bottleneck breakdown | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/quantity-tiers/compute` | Evaluate 1–6 quantity breaks against the deterministic cost engine for persistence | Yes (`purchasing:view`) |
+
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/quotes/` | List quotes, newest first. `status` (`all` = full history; omitted excludes `converted` / `expired`; unknown value **422**), `customer`, `search`, `limit` 1–5000 (default 100), `offset` | Yes |
