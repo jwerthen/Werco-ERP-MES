@@ -1,5 +1,5 @@
 import api from '../../services/api';
-import type { ActualObservation, CalculationResult, ProcessProfile, ProcessProfileWrite, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary } from './types';
+import type { ActualObservation, CalculationResult, NestCandidatesResponse, ProcessProfile, ProcessProfileWrite, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary } from './types';
 
 const base = '/fabrication-quotes';
 export const fabricationQuoteApi = {
@@ -21,6 +21,8 @@ export const fabricationQuoteApi = {
   },
   download: (id: number, fileId: number) => api.request<Blob>({ method: 'GET', url: `${base}/${id}/files/${fileId}/content`, responseType: 'blob' }),
   nest: (data: unknown) => api.request<Record<string, unknown>>({ method: 'POST', url: `${base}/nest`, data }),
+  nestCandidates: (id: number) => api.request<NestCandidatesResponse>({ method: 'GET', url: `${base}/${id}/nest-candidates` }),
+  validateNest: (id: number, input: unknown, result: unknown) => api.request<Record<string, unknown>>({ method: 'POST', url: `${base}/${id}/nest-validate`, data: { input, result } }),
   saveNest: (id: number, expected_revision: number, input: unknown) => api.request<QuoteRecord>({ method: 'POST', url: `${base}/${id}/nests`, data: { expected_revision, input } }),
   revisions: (id: number) => api.request<{ items: RevisionSummary[] }>({ method: 'GET', url: `${base}/${id}/revisions` }),
   revision: (id: number, revision: number) => api.request<Record<string, unknown>>({ method: 'GET', url: `${base}/${id}/revisions/${revision}` }),

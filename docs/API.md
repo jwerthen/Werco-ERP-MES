@@ -14173,6 +14173,13 @@ the public paths are `/eco/eco/…`.
 Customer quotes (`app/api/endpoints/quotes.py`). There is no create endpoint: an ERP quote is created
 when an estimate is approved and handed off in Fabrication Quoting (`/fabrication-quotes`).
 
+Fabrication Quoting nesting auto-feed & independent validation endpoints (`app/api/endpoints/fabrication_quote_nesting.py`):
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| GET | `/fabrication-quotes/{quote_id}/nest-candidates` | Extract normalized true-shape outlines, interior holes, and recommended solver tier (`T0`/`T1`) from attached DXF (layer-filtered) and flat prismatic STEP files | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/nest-validate` | Independently verify any `T0` or `T1` nest layout against polygon containment, stock holes, edge margin, pairwise spacing / part-in-hole clearance, grain rotations, material/thickness match, and demand conservation | Yes (`purchasing:view`) |
+
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/quotes/` | List quotes, newest first. `status` (`all` = full history; omitted excludes `converted` / `expired`; unknown value **422**), `customer`, `search`, `limit` 1–5000 (default 100), `offset` | Yes |

@@ -28,6 +28,8 @@ export interface ActualObservation { request_key: string; quote_revision: number
 export interface RevisionSummary { revision: number; action: string; note: string | null; created_at: string; content_sha256: string }
 export interface ProcessProfileWrite { key?: string; expected_revision?: number; name: string; process: string; machine: string | null; material: string | null; thickness_mm: Decimal; currency: string; template: OperationLine; evidence_note: string }
 export interface ProcessProfile extends Omit<ProcessProfileWrite, 'expected_revision'> { id: number; key: string; revision: number; created_at: string; created_by: number; content_sha256?: string }
+export interface NestContourCandidate { candidate_id: string; kind: 'dxf' | 'step'; source_file_id: number; source_file_name: string; part_id: string | null; part_name: string; quantity: number; thickness_mm: number | null; width_mm: number; height_mm: number; outline: number[][]; holes: number[][][]; net_area_mm2: number; bounding_area_mm2: number; fill_ratio: number; is_concave: boolean; has_holes: boolean; recommended_solver_tier: 'T0' | 'T1' }
+export interface NestCandidatesResponse { candidates: NestContourCandidate[]; skipped: { file_id: number; file_name: string; definition_id?: string; reason: string }[]; recommended_solver_tier: 'T0' | 'T1' }
 export const currencies = ['USD', 'CAD', 'EUR', 'GBP', 'MXN', 'JPY', 'CNY', 'CHF', 'AUD', 'NZD', 'SEK', 'NOK', 'DKK', 'INR', 'KRW', 'SGD'];
 
 export const newEvidence = (): Evidence => ({ reviewed: false, source: null, status: 'assumption', note: null });
