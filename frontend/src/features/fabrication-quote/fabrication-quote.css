@@ -1669,3 +1669,129 @@
     width: 100%;
   }
 }
+
+/* PR B: Intake triage (L0-L3) & exception-first review queue */
+.fq-triage-banner {
+  border: 1px solid var(--fd-line);
+  border-radius: var(--fd-radius);
+  padding: 14px 16px;
+  background: var(--fd-raised);
+  margin-bottom: 14px;
+}
+
+.fq-triage-banner-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.fq-triage-badge {
+  font-family: var(--fq-mono);
+  font-weight: 700;
+  font-size: 0.9rem;
+  padding: 4px 10px;
+  border-radius: var(--fd-radius);
+  border: 1px solid var(--fd-line);
+  flex-shrink: 0;
+}
+
+.fq-triage-l0 .fq-triage-badge {
+  color: #34d399;
+  border-color: color-mix(in srgb, #34d399 45%, var(--fd-line));
+}
+
+.fq-triage-l1 .fq-triage-badge {
+  color: var(--fd-blue);
+  border-color: color-mix(in srgb, var(--fd-blue) 45%, var(--fd-line));
+}
+
+.fq-triage-l2 .fq-triage-badge {
+  color: #fbbf24;
+  border-color: color-mix(in srgb, #fbbf24 45%, var(--fd-line));
+}
+
+.fq-triage-l3 {
+  border-color: color-mix(in srgb, #f87171 60%, var(--fd-line));
+}
+
+.fq-triage-l3 .fq-triage-badge {
+  color: #f87171;
+  border-color: color-mix(in srgb, #f87171 60%, var(--fd-line));
+}
+
+.fq-triage-hardstop {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--fd-radius);
+  border: 1px solid color-mix(in srgb, #f87171 55%, var(--fd-line));
+  background: color-mix(in srgb, #f87171 10%, var(--fd-panel));
+  color: #fca5a5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.fq-triage-tasks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fq-triage-task {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--fd-line);
+  border-radius: var(--fd-radius);
+  background: var(--fd-raised);
+}
+
+.fq-triage-sev-hard_stop {
+  border-left: 3px solid #f87171;
+}
+
+.fq-triage-sev-blocking {
+  border-left: 3px solid #fbbf24;
+}
+
+.fq-triage-sev-warning {
+  border-left: 3px solid var(--fd-blue);
+}
+
+.fq-triage-task-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fq-triage-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--fq-mono);
+  font-size: 0.72rem;
+  color: var(--fd-mute);
+  text-transform: uppercase;
+}
+
+.fq-triage-rfi-list {
+  margin: 0 0 12px 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fq-triage-rfi-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
