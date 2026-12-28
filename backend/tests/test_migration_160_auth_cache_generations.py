@@ -30,7 +30,9 @@ def _script_directory() -> ScriptDirectory:
 
 def test_single_head_and_revision_chain():
     scripts = _script_directory()
-    assert scripts.get_heads() == [REVISION]
+    assert len(scripts.get_heads()) == 1, scripts.get_heads()
+    # 161_fabrication_quote_commercial revises this revision, so 160 is no longer the head.
+    assert scripts.get_revision("161_fabrication_quote_commercial").down_revision == REVISION
     assert scripts.get_revision(REVISION).down_revision == DOWN_REVISION
 
 
