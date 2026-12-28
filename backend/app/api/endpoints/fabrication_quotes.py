@@ -29,6 +29,7 @@ from app.models.fabrication_quote import (
 )
 from app.models.user import User
 from app.services import fabrication_quote_service as service
+from app.services import fabrication_quote_variance_service as variance_service
 from app.services.audit_service import AuditWriteError
 
 router = APIRouter()
@@ -118,6 +119,16 @@ def capabilities(
         "max_source_bytes": 25 * 1024 * 1024,
         "max_json_bytes": 2 * 1024 * 1024,
     }
+
+
+@router.get("/analytics/calibration-summary")
+def calibration_summary(
+    db: Session = Depends(get_db),
+    user: User = Depends(read_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Read-only shadow calibration readiness & Empirical-Bayes process ratios (tenant-scoped)."""
+    return variance_service.get_calibration_summary(db, company_id)
 
 
 @router.post("/nest")
@@ -460,3 +471,14 @@ def record_actuals(
     company_id: int = Depends(get_current_company_id),
 ):
     return mutate(db, service.record_actual, company_id, user, quote_id, value)
+
+
+@router.get("/{quote_id}/variance")
+def quote_variance(
+    quote_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(read_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Read-only estimate-vs-actual variance across linked work orders, live labor, JobCost, and manual actuals."""
+    return variance_service.get_quote_variance(db, company_id, quote_id)

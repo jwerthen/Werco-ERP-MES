@@ -1,5 +1,4 @@
 from datetime import datetime
-from math import sqrt
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -18,6 +17,7 @@ from app.models.work_center import WorkCenter
 from app.models.work_order import WorkOrder
 from app.schemas.base import UTCModel
 from app.services.audit_service import AuditService
+from app.services.spc_capability import evaluate_capability_study
 
 router = APIRouter()
 
@@ -146,6 +146,21 @@ class CapabilityResponse(UTCModel):
     within_spec_pct: Optional[float] = None
     is_capable: bool
     notes: Optional[str] = None
+    # Additive AS9100D/AIAG capability-study guardrails (present on freshly run studies).
+    sigma_within: Optional[float] = None
+    sigma_overall: Optional[float] = None
+    cpk_ci95_lower: Optional[float] = None
+    cpk_ci95_upper: Optional[float] = None
+    ppm_point: Optional[float] = None
+    ppm_worst_ci95: Optional[float] = None
+    study_valid: Optional[bool] = None
+    is_stable: Optional[bool] = None
+    is_normal: Optional[bool] = None
+    is_autocorrelated: Optional[bool] = None
+    is_capable_conservative_ci: Optional[bool] = None
+    recommended_chart: Optional[str] = None
+    blockers: Optional[List[str]] = None
+    warnings: Optional[List[str]] = None
 
     class Config:
         from_attributes = True
@@ -753,14 +768,17 @@ def run_capability_study(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
+    audit: AuditService = Depends(get_audit_service),
 ):
-    """Run a Cp/Cpk process capability study"""
+    """Run a guarded Cp/Cpk/Pp/Ppk process capability study (within vs. overall sigma + stability gates)."""
     char = _get_owned_characteristic(db, characteristic_id, company_id)
 
     if char.specification_usl is None or char.specification_lsl is None:
         raise HTTPException(status_code=400, detail="USL and LSL must be defined to run capability study")
+    if char.specification_usl <= char.specification_lsl:
+        raise HTTPException(status_code=400, detail="USL must be strictly greater than LSL")
 
-    # Get all measurements
+    # Get all measurements in chronological subgroup/sample order
     query = (
         tenant_query(db, SPCMeasurement, company_id)
         .filter(SPCMeasurement.characteristic_id == characteristic_id)
@@ -771,65 +789,104 @@ def run_capability_study(
     if len(measurements) < 2:
         raise HTTPException(status_code=400, detail="Need at least 2 measurements for capability study")
 
-    values = [m.measurement_value for m in measurements]
+    # Group measurements by subgroup number while preserving chronological order
+    subgroups_by_num: dict[int, list[SPCMeasurement]] = {}
+    for m in measurements:
+        subgroups_by_num.setdefault(m.subgroup_number, []).append(m)
+    sorted_sg = sorted(subgroups_by_num.keys())
+    if last_n_subgroups and len(sorted_sg) > last_n_subgroups:
+        sorted_sg = sorted_sg[-last_n_subgroups:]
 
-    # Optionally limit to recent subgroups
-    if last_n_subgroups:
-        subgroups = {}
-        for m in measurements:
-            if m.subgroup_number not in subgroups:
-                subgroups[m.subgroup_number] = []
-            subgroups[m.subgroup_number].append(m.measurement_value)
-        sorted_sg = sorted(subgroups.keys())
-        if len(sorted_sg) > last_n_subgroups:
-            sorted_sg = sorted_sg[-last_n_subgroups:]
-        values = []
-        for sg in sorted_sg:
-            values.extend(subgroups[sg])
+    selected_subgroups = [[m.measurement_value for m in subgroups_by_num[sg]] for sg in sorted_sg]
+    open_ooc_count = sum(1 for sg in sorted_sg for m in subgroups_by_num[sg] if m.is_out_of_control)
 
-    n = len(values)
-    mean_val = sum(values) / n
-    variance = sum((v - mean_val) ** 2 for v in values) / (n - 1)
-    std_dev = sqrt(variance) if variance > 0 else 0.0001
-
-    usl = char.specification_usl
-    lsl = char.specification_lsl
-
-    # Cp = (USL - LSL) / (6 * sigma)
-    cp = (usl - lsl) / (6 * std_dev)
-    # Cpk = min((USL - mean) / (3 * sigma), (mean - LSL) / (3 * sigma))
-    cpk = min((usl - mean_val) / (3 * std_dev), (mean_val - lsl) / (3 * std_dev))
-
-    # Pp and Ppk (using overall standard deviation - same as Cp/Cpk for this context)
-    # For a more rigorous implementation, Pp uses overall sigma vs within-subgroup sigma
-    pp = cp
-    ppk = cpk
-
-    # Within spec percentage
-    within_spec = sum(1 for v in values if lsl <= v <= usl)
-    within_spec_pct = round((within_spec / n) * 100, 2) if n > 0 else 0
-
-    is_capable = cpk >= 1.33
+    evaluation = evaluate_capability_study(
+        selected_subgroups,
+        lsl=char.specification_lsl,
+        usl=char.specification_usl,
+        configured_subgroup_size=char.subgroup_size or 1,
+        open_ooc_count=open_ooc_count,
+    )
 
     capability = SPCProcessCapability(
         # NOT NULL, no server default -- omitting it 500'd this endpoint in production.
         company_id=company_id,
         characteristic_id=characteristic_id,
-        sample_count=n,
-        mean=round(mean_val, 6),
-        std_dev=round(std_dev, 6),
-        cp=round(cp, 4),
-        cpk=round(cpk, 4),
-        pp=round(pp, 4),
-        ppk=round(ppk, 4),
-        within_spec_pct=within_spec_pct,
-        is_capable=is_capable,
+        sample_count=evaluation.sample_count,
+        mean=evaluation.mean,
+        std_dev=evaluation.sigma_overall,
+        cp=evaluation.cp,
+        cpk=evaluation.cpk,
+        pp=evaluation.pp,
+        ppk=evaluation.ppk,
+        within_spec_pct=evaluation.within_spec_pct,
+        is_capable=evaluation.is_capable,
         performed_by=current_user.id,
+        notes=evaluation.summary_notes(),
     )
     db.add(capability)
+    db.flush()
+
+    audit.log_create(
+        "spc_process_capability",
+        capability.id,
+        f"{char.name} capability study",
+        new_values=capability,
+        description=(
+            f"Ran SPC capability study for '{char.name}' (n={evaluation.sample_count}, "
+            f"valid={evaluation.study_valid}, capable={evaluation.is_capable})"
+        ),
+        extra_data={
+            "characteristic_id": characteristic_id,
+            "sample_count": evaluation.sample_count,
+            "sigma_within": evaluation.sigma_within,
+            "sigma_overall": evaluation.sigma_overall,
+            "cp": evaluation.cp,
+            "cpk": evaluation.cpk,
+            "pp": evaluation.pp,
+            "ppk": evaluation.ppk,
+            "cpk_ci95_lower": evaluation.cpk_ci95_lower,
+            "cpk_ci95_upper": evaluation.cpk_ci95_upper,
+            "study_valid": evaluation.study_valid,
+            "is_capable": evaluation.is_capable,
+            "recommended_chart": evaluation.recommended_chart,
+            "blockers": evaluation.blockers,
+            "warnings": evaluation.warnings,
+        },
+    )
+
     db.commit()
     db.refresh(capability)
-    return capability
+
+    return CapabilityResponse(
+        id=capability.id,
+        characteristic_id=capability.characteristic_id,
+        study_date=capability.study_date,
+        sample_count=capability.sample_count,
+        mean=capability.mean,
+        std_dev=capability.std_dev,
+        cp=capability.cp,
+        cpk=capability.cpk,
+        pp=capability.pp,
+        ppk=capability.ppk,
+        within_spec_pct=capability.within_spec_pct,
+        is_capable=capability.is_capable,
+        notes=capability.notes,
+        sigma_within=evaluation.sigma_within,
+        sigma_overall=evaluation.sigma_overall,
+        cpk_ci95_lower=evaluation.cpk_ci95_lower,
+        cpk_ci95_upper=evaluation.cpk_ci95_upper,
+        ppm_point=evaluation.ppm_point,
+        ppm_worst_ci95=evaluation.ppm_worst_ci95,
+        study_valid=evaluation.study_valid,
+        is_stable=evaluation.is_stable,
+        is_normal=evaluation.is_normal,
+        is_autocorrelated=evaluation.is_autocorrelated,
+        is_capable_conservative_ci=evaluation.is_capable_conservative_ci,
+        recommended_chart=evaluation.recommended_chart,
+        blockers=evaluation.blockers,
+        warnings=evaluation.warnings,
+    )
 
 
 @router.get("/capability/{characteristic_id}", response_model=Optional[CapabilityResponse])

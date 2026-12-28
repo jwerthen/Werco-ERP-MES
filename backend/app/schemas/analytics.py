@@ -744,6 +744,13 @@ class FPYResponse(UTCModel):
     overall_rty_pct: Optional[float] = None
     by_part: List[FPYGroup]
     by_work_center: List[FPYGroup]
+    # Hidden-factory labor & scrap-coding telemetry (provenance-filtered; excludes import/backfill).
+    productive_labor_hours: float = 0.0
+    rework_labor_hours: float = 0.0
+    downtime_labor_hours: float = 0.0
+    hidden_factory_rework_pct: Optional[float] = None
+    excluded_backfill_import_hours: float = 0.0
+    scrap_reason_coded_pct: Optional[float] = None
     generated_at: datetime
 
 

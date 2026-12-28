@@ -34,8 +34,10 @@ customer revises the drawing. Three rules, one module:
   there is refused (422) rather than letting it satisfy the gate unread.
 """
 
+import hashlib
+import json
 import re
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -50,6 +52,9 @@ QUOTE_LINE_REVISION_MAX_LENGTH = 20  # quote_lines.part_revision is String(20), 
 _REVISION_PATTERN = re.compile(r"^[A-Z0-9]{1,20}$")
 
 MISSING_REVISION_DETAIL = "Every quote line needs a drawing revision before the quote can be sent."
+STALE_REVISION_DETAIL = (
+    "One or more quote lines carry a drawing revision that differs from the part's current revision."
+)
 
 # The customer already holds a quote in these statuses: only the gated doors reach SENT, and
 # conversion (to ACCEPTED / CONVERTED) requires a SENT or ACCEPTED quote.
@@ -93,17 +98,96 @@ def lines_missing_revision(lines: Iterable) -> List[int]:
     return [line.line_number for line in ordered if not (line.part_revision or "").strip()]
 
 
-def quote_send_blockers(quote) -> Optional[str]:
+def stale_revision_lines(quote) -> List[Dict[str, Any]]:
+    """Lines whose quoted revision differs from their linked same-company part's current revision.
+
+    Note: per AS9100D 8.2.3 and customer PO flow-downs, "latest revision" is not always the
+    contractual revision requested by the customer. This helper surfaces mismatches as explicit
+    audit evidence and optional strict-gate blockers rather than silently overwriting the line.
+    """
+    quote_company_id = getattr(quote, "company_id", None)
+    ordered = sorted(quote.lines, key=lambda line: (line.line_number, line.id or 0))
+    stale: List[Dict[str, Any]] = []
+    for line in ordered:
+        part = getattr(line, "part", None)
+        if part is None:
+            continue
+        if quote_company_id is not None and getattr(part, "company_id", None) != quote_company_id:
+            continue
+        quoted_rev = (line.part_revision or "").strip().upper()
+        current_rev = (getattr(part, "revision", None) or "").strip().upper()
+        if not quoted_rev or quoted_rev == NO_DRAWING_REVISION or not current_rev:
+            continue
+        if quoted_rev != current_rev:
+            stale.append(
+                {
+                    "line_number": line.line_number,
+                    "part_id": getattr(line, "part_id", None),
+                    "part_number": getattr(part, "part_number", None),
+                    "quoted_revision": quoted_rev,
+                    "part_current_revision": current_rev,
+                }
+            )
+    return stale
+
+
+def quote_revision_snapshot(quote) -> Dict[str, Any]:
+    """Immutable, SHA-256-fingerprinted revision evidence snapshot captured when issuing a quote."""
+    quote_company_id = getattr(quote, "company_id", None)
+    ordered = sorted(quote.lines, key=lambda line: (line.line_number, line.id or 0))
+    line_records: List[Dict[str, Any]] = []
+    for line in ordered:
+        part = getattr(line, "part", None)
+        same_company_part = part is not None and (
+            quote_company_id is None or getattr(part, "company_id", None) == quote_company_id
+        )
+        quoted_rev = (line.part_revision or "").strip().upper() or None
+        current_rev = (getattr(part, "revision", None) or "").strip().upper() or None if same_company_part else None
+        matches: Optional[bool] = None
+        if quoted_rev and quoted_rev != NO_DRAWING_REVISION and current_rev:
+            matches = quoted_rev == current_rev
+        line_records.append(
+            {
+                "line_number": line.line_number,
+                "part_id": getattr(line, "part_id", None),
+                "part_number": getattr(part, "part_number", None) if same_company_part else None,
+                "part_revision": quoted_rev,
+                "part_current_revision": current_rev,
+                "revision_matches_current": matches,
+            }
+        )
+    stale = stale_revision_lines(quote)
+    payload: Dict[str, Any] = {
+        "quote_id": getattr(quote, "id", None),
+        "quote_number": getattr(quote, "quote_number", None),
+        "quote_revision": getattr(quote, "revision", None),
+        "lines": line_records,
+        "stale_lines": stale,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    payload["snapshot_sha256"] = hashlib.sha256(canonical).hexdigest()
+    return payload
+
+
+def quote_send_blockers(quote, *, strict_current_revision: bool = False) -> Optional[str]:
     """The 409 detail that keeps ``quote`` from the customer, or ``None`` when it may go."""
     missing = lines_missing_revision(quote.lines)
-    if not missing:
-        return None
-    return f"{MISSING_REVISION_DETAIL} Missing on line(s): {', '.join(str(number) for number in missing)}."
+    if missing:
+        return f"{MISSING_REVISION_DETAIL} Missing on line(s): {', '.join(str(number) for number in missing)}."
+    if strict_current_revision:
+        stale = stale_revision_lines(quote)
+        if stale:
+            details = ", ".join(
+                f"line {item['line_number']} (quoted {item['quoted_revision']}, current {item['part_current_revision']})"
+                for item in stale
+            )
+            return f"{STALE_REVISION_DETAIL} Mismatch on {details}."
+    return None
 
 
-def assert_quote_sendable(quote) -> None:
+def assert_quote_sendable(quote, *, strict_current_revision: bool = False) -> None:
     """Raise the gate's 409 (before any write) when a line lacks its drawing revision."""
-    detail = quote_send_blockers(quote)
+    detail = quote_send_blockers(quote, strict_current_revision=strict_current_revision)
     if detail is not None:
         raise HTTPException(status_code=409, detail=detail)
 

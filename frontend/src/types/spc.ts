@@ -180,13 +180,28 @@ export interface SPCCapability {
   /** All four indices are nullable — `null >= 1.33` is false, so guard before styling. */
   cp: number | null;
   cpk: number | null;
-  /** Backend computes this as `cp` (not a true overall-sigma Pp). */
+  /** Overall-sigma performance index (distinct from within-subgroup `cp`). */
   pp: number | null;
-  /** Backend computes this as `cpk`. */
+  /** Overall-sigma performance index (distinct from within-subgroup `cpk`). */
   ppk: number | null;
   within_spec_pct: number | null;
   is_capable: boolean;
   notes: string | null;
+  /** Additive AS9100D/AIAG capability-study guardrails returned on freshly run studies. */
+  sigma_within?: number | null;
+  sigma_overall?: number | null;
+  cpk_ci95_lower?: number | null;
+  cpk_ci95_upper?: number | null;
+  ppm_point?: number | null;
+  ppm_worst_ci95?: number | null;
+  study_valid?: boolean | null;
+  is_stable?: boolean | null;
+  is_normal?: boolean | null;
+  is_autocorrelated?: boolean | null;
+  is_capable_conservative_ci?: boolean | null;
+  recommended_chart?: string | null;
+  blockers?: string[] | null;
+  warnings?: string[] | null;
 }
 
 /** One plotted subgroup from GET /spc/chart-data/{id}. */
