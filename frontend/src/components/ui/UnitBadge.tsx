@@ -56,10 +56,10 @@ export function UnitBadge({ unitNumber, size = 'md', className = '' }: UnitBadge
   return (
     <span
       data-testid="unit-badge"
-      className={`inline-flex items-center border border-fd-cyan/45 bg-fd-cyan/10 font-mono font-bold leading-none text-fd-cyan ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex min-w-0 max-w-full items-center border border-fd-cyan/45 bg-fd-cyan/10 font-mono font-bold leading-none text-fd-cyan ${SIZE_CLASSES[size]} ${className}`}
     >
-      <span className={`font-semibold uppercase tracking-[0.12em] opacity-75 ${LABEL_CLASSES[size]}`}>Unit</span>
-      <span className="tabular-nums">{value}</span>
+      <span className={`shrink-0 font-semibold uppercase tracking-[0.12em] opacity-75 ${LABEL_CLASSES[size]}`}>Unit</span>
+      <span className="min-w-0 truncate tabular-nums">{value}</span>
     </span>
   );
 }

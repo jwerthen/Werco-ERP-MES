@@ -6,7 +6,8 @@ import { workOrderBrowseFixture } from '../testUtils/workOrderBrowseFixture';
  * "Laser sheet runs" fallback. Once an assembly is tagged, those strings are
  * replaced by the assembly part number and name, so every laser_cutting row
  * needs a compact "Laser Nest" badge that stays visible on the flat table,
- * grouped rows, and mobile cards. Production rows must not show it.
+ * grouped rows, live mobile cards, and Deleted-tab rows/cards. Production rows
+ * must not show it. Identity badges stay inside the Work Order column.
  *
  * jsdom mounts both the desktop table (`hidden lg:block`) and the mobile list
  * (`lg:hidden`), so assertions scope to the surface under test.
@@ -26,6 +27,7 @@ jest.mock('../services/api', () => ({
     releaseWorkOrder: jest.fn(),
     getWorkOrders: jest.fn(),
     getParts: jest.fn().mockResolvedValue([]),
+    listWorkOrderTemplates: jest.fn().mockResolvedValue({ templates: [], total: 0 }),
   },
 }));
 
@@ -92,6 +94,30 @@ const linkedLaserWorkOrder = {
   ],
 };
 
+const linkedLaserWithLongUnit = {
+  ...linkedLaserWorkOrder,
+  id: 4,
+  work_order_number: 'WO-20261228-002',
+  unit_number: 'UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345',
+};
+
+const deletedLinkedLaser = {
+  ...linkedLaserWorkOrder,
+  id: 30,
+  is_deleted: true,
+  deleted_at: '2026-08-25T14:30:00Z',
+  deleted_by_name: 'Dana Reyes',
+};
+
+const deletedProduction = {
+  ...productionWorkOrder,
+  id: 31,
+  work_order_number: 'WO-DEAD-PROD',
+  is_deleted: true,
+  deleted_at: '2026-08-25T14:30:00Z',
+  deleted_by_name: 'Dana Reyes',
+};
+
 function renderAt(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -123,6 +149,17 @@ function mobileCard(woNumber: string): HTMLElement {
   return card as HTMLElement;
 }
 
+function deletedMobileCard(woNumber: string): HTMLElement {
+  const heading = screen.getAllByRole('heading', { name: woNumber }).find(el => !el.closest('table'));
+  const card = heading?.closest('.bg-fd-panel');
+  if (!card) throw new Error(`expected a deleted mobile card for ${woNumber}`);
+  return card as HTMLElement;
+}
+
+function identityLine(scope: HTMLElement): HTMLElement {
+  return within(scope).getByTestId('work-order-identity');
+}
+
 describe('WorkOrders — Laser Nest badge', () => {
   const originalWidth = window.innerWidth;
 
@@ -131,6 +168,9 @@ describe('WorkOrders — Laser Nest badge', () => {
     window.innerWidth = 1440;
     mockedApi.browseWorkOrders.mockImplementation(async params => workOrderBrowseFixture(await mockRows(), params));
     mockRows.mockResolvedValue([productionWorkOrder, unlinkedLaserWorkOrder, linkedLaserWorkOrder]);
+    mockedApi.getWorkOrders.mockImplementation(async (params?: { deleted_only?: boolean }) =>
+      params?.deleted_only ? [deletedLinkedLaser, deletedProduction] : [productionWorkOrder]
+    );
   });
 
   afterEach(() => {
@@ -199,5 +239,51 @@ describe('WorkOrders — Laser Nest badge', () => {
     expect(within(linkedCard).getByTestId('laser-nest-badge')).toHaveTextContent('Laser Nest');
     expect(within(linkedCard).getByText('M3-80S-70S-30PF-J')).toBeInTheDocument();
     expect(within(linkedCard).getByText('M3-80S-70S-30PF-J-HSG')).toBeInTheDocument();
+  });
+
+  it('keeps identity badges inside the Work Order column and never clips Laser Nest text', async () => {
+    mockRows.mockResolvedValue([
+      productionWorkOrder,
+      unlinkedLaserWorkOrder,
+      linkedLaserWorkOrder,
+      linkedLaserWithLongUnit,
+    ]);
+    renderAt('/work-orders?group=none');
+    const table = await getDesktopTable('WO-20261228-002');
+    const linkedRow = rowFor(table, 'WO-20261228-002');
+
+    const identity = identityLine(linkedRow);
+    expect(identity).toHaveClass('overflow-hidden');
+    expect(identity).not.toHaveClass('overflow-visible');
+    expect(within(linkedRow).getByTestId('laser-nest-badge')).toHaveTextContent('Laser Nest');
+    expect(within(linkedRow).getByTestId('laser-nest-badge')).toHaveClass('shrink-0');
+    expect(within(linkedRow).getByTestId('unit-badge')).toHaveTextContent(
+      'UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345'
+    );
+    expect(within(linkedRow).getByText('M3-80S-70S-30PF-J')).toBeInTheDocument();
+    expect(within(linkedRow).getByText('M3-80S-70S-30PF-J-HSG')).toBeInTheDocument();
+  });
+
+  it('shows the badge on Deleted-tab desktop rows and mobile cards for linked laser jobs', async () => {
+    renderAt('/work-orders?tab=deleted');
+    const table = await screen.findByTestId('data-table');
+    const laserCell = await within(table).findByText('WO-20261228-001');
+    const laserRow = laserCell.closest('tr');
+    if (!laserRow) throw new Error('expected the deleted laser WO in a table row');
+    expect(within(laserRow).getByTestId('laser-nest-badge')).toHaveTextContent('Laser Nest');
+    expect(within(laserRow).getByText('M3-80S-70S-30PF-J')).toBeInTheDocument();
+    expect(within(laserRow).getByText('M3-80S-70S-30PF-J-HSG')).toBeInTheDocument();
+
+    const productionCell = within(table).getByText('WO-DEAD-PROD');
+    const productionRow = productionCell.closest('tr');
+    if (!productionRow) throw new Error('expected the deleted production WO in a table row');
+    expect(within(productionRow).queryByTestId('laser-nest-badge')).not.toBeInTheDocument();
+
+    const laserCard = deletedMobileCard('WO-20261228-001');
+    expect(within(laserCard).getByTestId('laser-nest-badge')).toHaveTextContent('Laser Nest');
+    expect(within(laserCard).getByText('M3-80S-70S-30PF-J')).toBeInTheDocument();
+
+    const productionCard = deletedMobileCard('WO-DEAD-PROD');
+    expect(within(productionCard).queryByTestId('laser-nest-badge')).not.toBeInTheDocument();
   });
 });

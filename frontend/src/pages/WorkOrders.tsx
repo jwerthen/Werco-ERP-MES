@@ -256,7 +256,10 @@ function StackedCell({
 }: {
   primary: React.ReactNode;
   secondary?: React.ReactNode;
-  /** Work-order identity badges must stay fully visible; other cells still ellipsize. */
+  /**
+   * Identity badges stay on one line inside the cell. Laser Nest text is never
+   * ellipsized; a long unit number may shrink. Other cells still ellipsize.
+   */
   clipSecondary?: boolean;
 }) {
   return (
@@ -264,7 +267,9 @@ function StackedCell({
       <div className="truncate whitespace-nowrap leading-5">{primary}</div>
       <div
         className={`${
-          clipSecondary ? 'truncate whitespace-nowrap' : 'flex items-center gap-1 overflow-visible whitespace-nowrap'
+          clipSecondary
+            ? 'truncate whitespace-nowrap'
+            : 'flex min-w-0 max-w-full items-center gap-1 overflow-hidden whitespace-nowrap'
         } leading-5 text-xs text-surface-500 min-h-[1.25rem]`}
       >
         {secondary ?? ''}
@@ -280,9 +285,18 @@ function WorkOrderIdentitySecondary({ wo }: { wo: WorkOrderSummary }) {
   const unit = Boolean(wo.unit_number);
   if (!laser && !unit) return null;
   return (
-    <span className="inline-flex items-center gap-1">
+    <span
+      data-testid="work-order-identity"
+      className="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden"
+    >
       {laser ? <LaserNestBadge /> : null}
-      {unit ? <UnitBadge unitNumber={wo.unit_number} size="sm" /> : null}
+      {unit ? (
+        <UnitBadge
+          unitNumber={wo.unit_number}
+          size="sm"
+          className="min-w-0 max-w-full overflow-hidden"
+        />
+      ) : null}
     </span>
   );
 }
@@ -556,6 +570,7 @@ function buildWorkOrderColumns({
       header: 'Work Order',
       sortable: true,
       headerClassName: 'w-[11.5rem]',
+      className: 'overflow-hidden',
       accessor: (wo) => wo.work_order_number,
       csvColumns: [
         { header: 'Work Order', value: (wo) => wo.work_order_number },
@@ -1597,12 +1612,13 @@ export default function WorkOrders() {
         header: 'Work Order',
         sortable: true,
         accessor: (wo) => wo.work_order_number,
+        className: 'overflow-hidden',
         render: (wo) => (
-          <div className="min-w-0">
+          <div className="min-w-0 overflow-hidden">
             {/* Plain text, not a Link — the detail route 404s on a deleted row. */}
             <p className="font-semibold text-surface-900">{wo.work_order_number}</p>
             {isLaserNestWorkOrder(wo) || wo.unit_number ? (
-              <div className="mt-1">
+              <div className="mt-1 min-w-0 overflow-hidden">
                 <WorkOrderIdentitySecondary wo={wo} />
               </div>
             ) : null}
@@ -1716,6 +1732,11 @@ export default function WorkOrders() {
         title={wo.work_order_number}
         subtitle={wo.customer_name || undefined}
         badge={<StatusBadge status={wo.status} />}
+        meta={
+          isLaserNestWorkOrder(wo) || wo.unit_number ? (
+            <WorkOrderIdentitySecondary wo={wo} />
+          ) : undefined
+        }
         fields={[
           {
             label: 'Part',

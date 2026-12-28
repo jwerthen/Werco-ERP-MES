@@ -112,4 +112,12 @@ describe('UnitBadge', () => {
       expect(badge).toHaveClass('text-fd-cyan');
     });
   });
+
+  it('lets a constrained parent shrink the number without dropping the UNIT label', () => {
+    render(<UnitBadge unitNumber="UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345" size="sm" />);
+    const badge = screen.getByTestId('unit-badge');
+    expect(badge).toHaveClass('min-w-0');
+    expect(badge).toHaveTextContent('Unit');
+    expect(badge).toHaveTextContent('UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345');
+  });
 });
