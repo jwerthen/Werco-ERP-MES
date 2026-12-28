@@ -14,6 +14,7 @@ export { StatusBadge } from './StatusBadge';
 export { Button } from './Button';
 export { UnitBadge } from './UnitBadge';
 export type { UnitBadgeProps, UnitBadgeSize } from './UnitBadge';
+export { LaserNestBadge } from './LaserNestBadge';
 export type { ButtonProps, ButtonVariant, ButtonSize } from './Button';
 export {
   statusVariant,

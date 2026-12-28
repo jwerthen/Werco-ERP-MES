@@ -39,9 +39,9 @@ jest.mock('../services/api', () => ({
     releaseWorkOrder: jest.fn(),
     previewLaserNestPackageStandalone: jest.fn(),
     importLaserNestPackageStandalone: jest.fn(),
-    getParts: jest.fn().mockResolvedValue([
-      { id: 90, part_number: 'ASM-100', name: 'Panel assembly', part_type: 'assembly' },
-    ]),
+    getParts: jest
+      .fn()
+      .mockResolvedValue([{ id: 90, part_number: 'ASM-100', name: 'Panel assembly', part_type: 'assembly' }]),
   },
 }));
 
@@ -131,7 +131,7 @@ function renderWorkOrders() {
 
 async function getDesktopTable(): Promise<HTMLElement> {
   const woLinks = await screen.findAllByRole('link', { name: 'WO-1001' });
-  const tableLink = woLinks.find((el) => el.closest('table'));
+  const tableLink = woLinks.find(el => el.closest('table'));
   const table = tableLink?.closest('table');
   if (!table) throw new Error('expected a WO link inside the desktop <table>');
   return table as HTMLElement;
@@ -141,7 +141,7 @@ describe('WorkOrders — part-less standalone laser WO row', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedApi.browseWorkOrders.mockImplementation(async params => {
-      const sourceParams: Record<string,string> = {};
+      const sourceParams: Record<string, string> = {};
       if (params?.status) sourceParams.status = params.status;
       if (params?.search) sourceParams.search = params.search;
       return workOrderBrowseFixture(await mockRows(sourceParams), params);
@@ -158,9 +158,14 @@ describe('WorkOrders — part-less standalone laser WO row', () => {
     expect(within(table).getByRole('link', { name: 'WO-1002' })).toHaveAttribute('href', '/work-orders/2');
     expect(within(table).getByText('Nest package')).toBeInTheDocument();
     expect(within(table).getByText('Laser sheet runs')).toBeInTheDocument();
+    expect(within(table).getByTestId('laser-nest-badge')).toHaveTextContent('Laser Nest');
 
     // The parted row is unaffected.
     expect(within(table).getByText('PN-AAA')).toBeInTheDocument();
+    const productionLink = within(table).getByRole('link', { name: 'WO-1001' });
+    expect(
+      within(productionLink.closest('tr') as HTMLElement).queryByTestId('laser-nest-badge')
+    ).not.toBeInTheDocument();
     // Nothing leaks a literal "undefined"/"null" into the DOM.
     expect(screen.queryByText(/undefined|null/)).not.toBeInTheDocument();
   });
@@ -178,6 +183,7 @@ describe('WorkOrders — part-less standalone laser WO row', () => {
     expect(within(table).getByText('ASM-100')).toBeInTheDocument();
     expect(within(table).getByText('Panel assembly')).toBeInTheDocument();
     expect(within(table).queryByText('Nest package')).not.toBeInTheDocument();
+    expect(within(table).getByTestId('laser-nest-badge')).toHaveTextContent('Laser Nest');
   });
 
   it('compacts several nest units as P/N +N more', async () => {
@@ -201,7 +207,7 @@ describe('WorkOrders — standalone Import Nest Package action', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedApi.browseWorkOrders.mockImplementation(async params => {
-      const sourceParams: Record<string,string> = {};
+      const sourceParams: Record<string, string> = {};
       if (params?.status) sourceParams.status = params.status;
       if (params?.search) sourceParams.search = params.search;
       return workOrderBrowseFixture(await mockRows(sourceParams), params);

@@ -60,6 +60,7 @@ import {
   Button,
   Tabs,
   UnitBadge,
+  LaserNestBadge,
   OverflowMenu,
 } from '../components/ui';
 import type { OverflowMenuItem, Tab } from '../components/ui';
@@ -248,14 +249,41 @@ function ProgressCell({ wo }: { wo: WorkOrderSummary }) {
  * one, each cut off with an ellipsis rather than wrapped, so every row is the same
  * height and no column grows past the screen. Paired with `DataTable fixedLayout`.
  */
-function StackedCell({ primary, secondary }: { primary: React.ReactNode; secondary?: React.ReactNode }) {
+function StackedCell({
+  primary,
+  secondary,
+  clipSecondary = true,
+}: {
+  primary: React.ReactNode;
+  secondary?: React.ReactNode;
+  /** Work-order identity badges must stay fully visible; other cells still ellipsize. */
+  clipSecondary?: boolean;
+}) {
   return (
     <div className="min-w-0">
       <div className="truncate whitespace-nowrap leading-5">{primary}</div>
-      <div className="truncate whitespace-nowrap leading-5 text-xs text-surface-500 min-h-[1.25rem]">
+      <div
+        className={`${
+          clipSecondary ? 'truncate whitespace-nowrap' : 'flex items-center gap-1 overflow-visible whitespace-nowrap'
+        } leading-5 text-xs text-surface-500 min-h-[1.25rem]`}
+      >
         {secondary ?? ''}
       </div>
     </div>
+  );
+}
+
+const isLaserNestWorkOrder = (wo: WorkOrderSummary) => wo.work_order_type === 'laser_cutting';
+
+function WorkOrderIdentitySecondary({ wo }: { wo: WorkOrderSummary }) {
+  const laser = isLaserNestWorkOrder(wo);
+  const unit = Boolean(wo.unit_number);
+  if (!laser && !unit) return null;
+  return (
+    <span className="inline-flex items-center gap-1">
+      {laser ? <LaserNestBadge /> : null}
+      {unit ? <UnitBadge unitNumber={wo.unit_number} size="sm" /> : null}
+    </span>
   );
 }
 
@@ -527,7 +555,7 @@ function buildWorkOrderColumns({
       key: 'work_order_number',
       header: 'Work Order',
       sortable: true,
-      headerClassName: 'w-[10rem]',
+      headerClassName: 'w-[11.5rem]',
       accessor: (wo) => wo.work_order_number,
       csvColumns: [
         { header: 'Work Order', value: (wo) => wo.work_order_number },
@@ -535,6 +563,7 @@ function buildWorkOrderColumns({
       ],
       render: (wo) => (
         <StackedCell
+          clipSecondary={false}
           primary={
             <Link
               to={`/work-orders/${wo.id}`}
@@ -552,7 +581,7 @@ function buildWorkOrderColumns({
               {wo.work_order_number}
             </Link>
           }
-          secondary={wo.unit_number ? <UnitBadge unitNumber={wo.unit_number} size="sm" /> : null}
+          secondary={<WorkOrderIdentitySecondary wo={wo} />}
         />
       ),
     },
@@ -1572,9 +1601,9 @@ export default function WorkOrders() {
           <div className="min-w-0">
             {/* Plain text, not a Link — the detail route 404s on a deleted row. */}
             <p className="font-semibold text-surface-900">{wo.work_order_number}</p>
-            {wo.unit_number ? (
+            {isLaserNestWorkOrder(wo) || wo.unit_number ? (
               <div className="mt-1">
-                <UnitBadge unitNumber={wo.unit_number} size="sm" />
+                <WorkOrderIdentitySecondary wo={wo} />
               </div>
             ) : null}
           </div>
@@ -3024,9 +3053,9 @@ const WorkOrderMobileCard = React.memo(function WorkOrderMobileCard({ workOrder:
           >
             {wo.work_order_number}
           </Link>
-          {wo.unit_number ? (
+          {isLaserNestWorkOrder(wo) || wo.unit_number ? (
             <div className="mt-1">
-              <UnitBadge unitNumber={wo.unit_number} size="sm" />
+              <WorkOrderIdentitySecondary wo={wo} />
             </div>
           ) : null}
           <p className="text-sm text-surface-500 truncate mt-0.5">{wo.customer_name || 'No Customer'}</p>
@@ -3045,12 +3074,12 @@ const WorkOrderMobileCard = React.memo(function WorkOrderMobileCard({ workOrder:
 
       <div className="px-4 py-3 space-y-3">
         <div className="min-w-0" title={partTitle(wo)}>
-          <p className="text-sm font-medium text-surface-900 truncate">
+          <p className="text-sm font-medium text-surface-900 break-words">
             {nestUnitsDisplay(wo)
               ? partLabel(wo)
               : wo.part_number || (wo.work_order_type === 'laser_cutting' ? 'Nest package' : 'No part number')}
           </p>
-          <p className="text-sm text-surface-500 line-clamp-2">
+          <p className="text-sm text-surface-500 break-words">
             {nestUnitsDisplay(wo)
               ? partDescription(wo)
               : wo.part_name ||
