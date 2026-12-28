@@ -12,6 +12,8 @@ interface MobileDataCardProps {
   title: string;
   subtitle?: string;
   badge?: React.ReactNode;
+  /** Identity chips under the title (Laser Nest, unit). Not truncated. */
+  meta?: React.ReactNode;
   fields: DataField[];
   actions?: React.ReactNode;
   onClick?: () => void;
@@ -23,6 +25,7 @@ export function MobileDataCard({
   title,
   subtitle,
   badge,
+  meta,
   fields,
   actions,
   onClick,
@@ -48,6 +51,7 @@ export function MobileDataCard({
             <h3 className="font-semibold text-white truncate">{title}</h3>
             {badge}
           </div>
+          {meta ? <div className="mt-1 min-w-0">{meta}</div> : null}
           {subtitle && (
             <p className="text-sm text-slate-400 truncate mt-0.5">{subtitle}</p>
           )}

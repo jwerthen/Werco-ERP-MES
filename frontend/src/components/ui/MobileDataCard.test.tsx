@@ -111,4 +111,17 @@ describe('MobileDataCard', () => {
       expect(cardOnClick).not.toHaveBeenCalled();
     });
   });
+
+  it('renders meta under the title without truncating it', () => {
+    render(
+      <MobileDataCard
+        title="WO-1001"
+        subtitle="Miratech"
+        meta={<span data-testid="laser-nest-badge">Laser Nest</span>}
+        fields={fields}
+      />,
+    );
+    expect(screen.getByTestId('laser-nest-badge')).toHaveTextContent('Laser Nest');
+    expect(screen.getByText('Miratech')).toBeInTheDocument();
+  });
 });

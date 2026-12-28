@@ -46,9 +46,20 @@ export interface UnitBadgeProps {
   unitNumber?: string | null;
   size?: UnitBadgeSize;
   className?: string;
+  /**
+   * Work Orders list only. Lets the badge shrink inside the fixed Work Order
+   * column and ellipsize a long serial. Other surfaces omit this so the full
+   * identity number stays visible. When set, `title` carries the full value.
+   */
+  truncate?: boolean;
 }
 
-export function UnitBadge({ unitNumber, size = 'md', className = '' }: UnitBadgeProps) {
+export function UnitBadge({
+  unitNumber,
+  size = 'md',
+  className = '',
+  truncate = false,
+}: UnitBadgeProps) {
   if (typeof unitNumber !== 'string') return null;
   const value = unitNumber.trim();
   if (!value) return null;
@@ -56,10 +67,17 @@ export function UnitBadge({ unitNumber, size = 'md', className = '' }: UnitBadge
   return (
     <span
       data-testid="unit-badge"
-      className={`inline-flex items-center border border-fd-cyan/45 bg-fd-cyan/10 font-mono font-bold leading-none text-fd-cyan ${SIZE_CLASSES[size]} ${className}`}
+      title={truncate ? value : undefined}
+      className={`inline-flex items-center border border-fd-cyan/45 bg-fd-cyan/10 font-mono font-bold leading-none text-fd-cyan ${
+        truncate ? 'min-w-0 max-w-full overflow-hidden' : ''
+      } ${SIZE_CLASSES[size]} ${className}`}
     >
-      <span className={`font-semibold uppercase tracking-[0.12em] opacity-75 ${LABEL_CLASSES[size]}`}>Unit</span>
-      <span className="tabular-nums">{value}</span>
+      <span
+        className={`${truncate ? 'shrink-0 ' : ''}font-semibold uppercase tracking-[0.12em] opacity-75 ${LABEL_CLASSES[size]}`}
+      >
+        Unit
+      </span>
+      <span className={truncate ? 'min-w-0 truncate tabular-nums' : 'tabular-nums'}>{value}</span>
     </span>
   );
 }
