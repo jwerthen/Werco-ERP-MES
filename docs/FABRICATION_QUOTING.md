@@ -40,6 +40,17 @@ Exact B-Rep measurements remain server-side. Three.js meshes are display derivat
 
 The baseline nest is a deterministic **conservative envelope placement** with stock containment, spacing, rotation, material and quantity checks. It can overestimate material and does not prove minimum sheet count. It produces no NC code, bend collision simulation, common-line cutting or part-in-hole manufacturing strategy.
 
+## RFQ intake triage (L0–L3) & review-gated auto-drafting
+
+The `Triage` tab (backed by `backend/app/fabrication_quote/intake_triage.py` and `backend/app/api/endpoints/fabrication_quote_intake.py`) runs deterministic, evidence-anchored intake classification on attached quote files:
+
+- **L0 (`Flat Blank Rapid-Quote Candidate`)**: Clean 2D flat DXF or prismatic STEP blanks with known units, layer-filtered cut candidates, and zero compliance/special-process escalations. Rates, quantities, and estimator release still require explicit sign-off.
+- **L1 (`Auto-Draft Ready`)**: Standard packages whose CAD/document candidates can pre-populate an unreviewed draft estimate (`POST /api/v1/fabrication-quotes/{id}/auto-draft`).
+- **L2 (`Specialist / Engineering Review Required`)**: Triggered by formed/bent STEP solids needing unfold, DFARS specialty metals, AS9102 FAI/PPAP flowdowns, Nadcap/outside special processes, GD&T or tight tolerances, DXF unit/topology issues, or OCR-required PDF pages.
+- **L3 (`Hard Compliance Stop`)**: Triggered by export-control indicators (`ITAR`, `EAR99`, `USML`, `ECCN`, `DDTC`, `CUI`, `22 CFR 12x`). Sets `cloud_ai_blocked = true` and requires export classification confirmation before external sharing.
+
+Auto-drafting preserves all existing human-reviewed items, retains every STEP occurrence count in BOM edges, filters non-cut DXF annotation/border layers from laser cut candidates, leaves shop rates/speeds blank (`null`), marks every generated item `reviewed = false`, and compiles a customer-facing clarification RFI draft without exposing internal costs or margins.
+
 ## Local demo
 
 The demo runner creates a new temporary SQLite database with synthetic users, a customer and a complete example assembly. It changes its working directory before loading ERP settings and overrides its database connection. It never loads the repository `.env` or seeds production records.

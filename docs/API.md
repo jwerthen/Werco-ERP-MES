@@ -14173,6 +14173,14 @@ the public paths are `/eco/eco/…`.
 Customer quotes (`app/api/endpoints/quotes.py`). There is no create endpoint: an ERP quote is created
 when an estimate is approved and handed off in Fabrication Quoting (`/fabrication-quotes`).
 
+Fabrication Quoting RFQ intake triage & auto-draft endpoints (`app/api/endpoints/fabrication_quote_intake.py`):
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| GET | `/fabrication-quotes/{quote_id}/intake-triage` | Deterministic L0–L3 RFQ triage, compliance/engineering gates (`cloud_ai_blocked` on ITAR/EAR/CUI), layer-filtered DXF & STEP geometry candidates, exception-first estimator review queue, and customer clarification RFI draft | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/auto-draft/preview` | Read-only preview of deterministic review-gated auto-draft `QuotePlan` and calculation | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/auto-draft` | Apply review-gated auto-draft onto a `draft` quote revision (optimistic concurrency via `expected_revision`, preserves human-reviewed items, writes audited `auto_draft` revision) | Yes (`purchasing:view`, `purchasing:create`) |
+
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/quotes/` | List quotes, newest first. `status` (`all` = full history; omitted excludes `converted` / `expired`; unknown value **422**), `customer`, `search`, `limit` 1–5000 (default 100), `offset` | Yes |

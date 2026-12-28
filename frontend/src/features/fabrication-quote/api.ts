@@ -1,5 +1,5 @@
 import api from '../../services/api';
-import type { ActualObservation, CalculationResult, ProcessProfile, ProcessProfileWrite, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary } from './types';
+import type { ActualObservation, AutoDraftApplyResponse, CalculationResult, IntakeTriageReport, ProcessProfile, ProcessProfileWrite, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary } from './types';
 
 const base = '/fabrication-quotes';
 export const fabricationQuoteApi = {
@@ -27,4 +27,7 @@ export const fabricationQuoteApi = {
   export: (id: number) => api.request<Record<string, unknown>>({ method: 'GET', url: `${base}/${id}/export` }),
   actuals: (id: number) => api.request<{ items: Record<string, unknown>[] }>({ method: 'GET', url: `${base}/${id}/actuals` }),
   addActual: (id: number, observation: ActualObservation) => api.request<Record<string, unknown>>({ method: 'POST', url: `${base}/${id}/actuals`, data: observation }),
+  intakeTriage: (id: number) => api.request<IntakeTriageReport>({ method: 'GET', url: `${base}/${id}/intake-triage` }),
+  previewAutoDraft: (id: number, body: { default_quantity?: string; include_assumptions?: boolean; mode?: 'merge' | 'replace_unreviewed' }) => api.request<{ quote_id: number; revision: number; added_summary: AutoDraftApplyResponse['added_summary']; proposed_plan: QuotePlan; calculation: CalculationResult; triage: IntakeTriageReport }>({ method: 'POST', url: `${base}/${id}/auto-draft/preview`, data: body }),
+  applyAutoDraft: (id: number, body: { expected_revision: number; default_quantity?: string; include_assumptions?: boolean; mode?: 'merge' | 'replace_unreviewed' }) => api.request<AutoDraftApplyResponse>({ method: 'POST', url: `${base}/${id}/auto-draft`, data: body }),
 };
