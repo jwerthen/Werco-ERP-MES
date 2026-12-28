@@ -257,6 +257,24 @@ describe('WorkOrderDetail — standalone (part-less) laser nest WO', () => {
     renderDetail();
     fireEvent.click(await screen.findByTestId('link-parent-assembly'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load assembly work orders.');
+    expect(screen.getByRole('combobox', { name: 'Parent assembly work order' })).toBeInTheDocument();
+  });
+
+  it('still unlinks when the eligible parent list fails to load', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...standaloneNestWorkOrder,
+      parent_work_order_id: 82,
+    });
+    mockedApi.getWorkOrders.mockRejectedValue(new Error('network'));
+    renderDetail();
+    fireEvent.click(await screen.findByTestId('link-parent-assembly'));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not load assembly work orders.');
+    const picker = within(dialog).getByRole('combobox', { name: 'Parent assembly work order' });
+    await waitFor(() => expect(picker).toHaveValue('Work order 82'));
+    selectComboBoxOption(picker, 'No parent assembly');
+    fireEvent.click(within(dialog).getByRole('button', { name: /save link/i }));
+    await waitFor(() => expect(mockedApi.linkLaserWorkOrderParent).toHaveBeenCalledWith(42, null));
   });
 
   it('shows the Laser Nest Package card with manage actions on a laser_cutting WO', async () => {

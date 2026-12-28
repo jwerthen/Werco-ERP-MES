@@ -2054,7 +2054,13 @@ export default function WorkOrderDetail() {
       })
       .catch(() => {
         if (requestId !== parentLinkRequestRef.current) return;
-        setParentLinkOptions([]);
+        // Keep the current parent selectable so a failed list load cannot
+        // hide No parent assembly and trap an existing link.
+        setParentLinkOptions(
+          currentParentId != null
+            ? [{ value: String(currentParentId), label: `Work order ${currentParentId}` }]
+            : []
+        );
         setParentLinkError(true);
       })
       .finally(() => {
@@ -5248,30 +5254,29 @@ export default function WorkOrderDetail() {
           <span className="font-medium">No parent assembly</span> to unlink.
         </p>
         <div className="mt-4">
-          {parentLinkError ? (
-            <p className="text-sm text-fd-red" role="alert">
+          {parentLinkError && (
+            <p className="mb-2 text-sm text-fd-red" role="alert">
               Could not load assembly work orders.
             </p>
-          ) : (
-            <FormField label="Parent assembly work order">
-              {({ id }) => (
-                <ComboBox
-                  id={id}
-                  ariaLabel="Parent assembly work order"
-                  options={parentLinkOptions}
-                  value={parentLinkId}
-                  onChange={setParentLinkId}
-                  emptyOptionLabel="No parent assembly"
-                  placeholder={parentLinkLoading ? 'Loading assembly work orders…' : 'Search assembly work orders'}
-                  noResultsLabel="No matching assembly work order."
-                  disabled={parentLinkSaving || parentLinkLoading}
-                  minPopupWidth={560}
-                  nowrapLabels
-                  className="input w-full"
-                />
-              )}
-            </FormField>
           )}
+          <FormField label="Parent assembly work order">
+            {({ id }) => (
+              <ComboBox
+                id={id}
+                ariaLabel="Parent assembly work order"
+                options={parentLinkOptions}
+                value={parentLinkId}
+                onChange={setParentLinkId}
+                emptyOptionLabel="No parent assembly"
+                placeholder={parentLinkLoading ? 'Loading assembly work orders…' : 'Search assembly work orders'}
+                noResultsLabel="No matching assembly work order."
+                disabled={parentLinkSaving || parentLinkLoading}
+                minPopupWidth={560}
+                nowrapLabels
+                className="input w-full"
+              />
+            )}
+          </FormField>
         </div>
         <div className="mt-4 flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={() => setParentLinkOpen(false)}>
