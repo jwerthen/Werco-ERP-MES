@@ -16,7 +16,8 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import exists
+from sqlalchemy.orm import Session, aliased, joinedload
 
 from app.db.locks import acquire_generator_lock
 from app.db.tenant_filter import tenant_query
@@ -290,6 +291,37 @@ def resolve_parent_assembly_for_link(
     if existing is not None:
         raise HTTPException(status_code=409, detail=PARENT_HAS_LASER_CHILD_DETAIL)
     return parent
+
+
+def apply_eligible_laser_parent_filter(query, db: Session, *, company_id: int, linking_work_order_id: int):
+    """Narrow a work-order list to parents ``resolve_parent_assembly_for_link`` would accept.
+
+    Same rules as the link verb: live, same company, not laser-cutting, has a part,
+    not terminal, and no other live laser child. The linking job's current parent
+    stays eligible because that child is excluded from the occupancy check.
+    """
+    linking = (
+        tenant_query(db, WorkOrder, company_id)
+        .filter(WorkOrder.id == linking_work_order_id, WorkOrder.is_deleted == False)  # noqa: E712
+        .first()
+    )
+    if linking is None:
+        raise HTTPException(status_code=404, detail="Work order not found")
+    laser_child = aliased(WorkOrder)
+    occupied = exists().where(
+        laser_child.company_id == company_id,
+        laser_child.is_deleted == False,  # noqa: E712
+        laser_child.work_order_type == LASER_CUTTING,
+        laser_child.parent_work_order_id == WorkOrder.id,
+        laser_child.id != linking_work_order_id,
+    )
+    return query.filter(
+        WorkOrder.id != linking_work_order_id,
+        WorkOrder.part_id.isnot(None),
+        WorkOrder.work_order_type != LASER_CUTTING,
+        WorkOrder.status.notin_(TERMINAL_WORK_ORDER_STATUSES),
+        ~occupied,
+    )
 
 
 def _sheet_label(nest: LaserNest) -> Optional[str]:

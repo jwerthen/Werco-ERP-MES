@@ -2699,6 +2699,16 @@ def list_work_orders(
         description="With no ``status``, include complete, closed and cancelled work orders too "
         "(by default they are hidden)",
     ),
+    eligible_laser_parent_for: Optional[int] = Query(
+        None,
+        ge=1,
+        description=(
+            "Only work orders that POST /work-orders/{id}/link-parent would accept as the parent "
+            "of this standalone laser job: live, not laser-cutting, with a part, not terminal, "
+            "and with no other live laser child. 404 when the linking work order is not in the "
+            "active company."
+        ),
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id),
@@ -2710,6 +2720,9 @@ def list_work_orders(
     its job history stays readable. ``all_statuses=true`` keeps complete, closed and cancelled
     work orders in the default (no ``status``) view, for history; an explicit ``status`` still
     wins.
+
+    ``eligible_laser_parent_for`` narrows the list to parents that
+    ``POST /work-orders/{id}/link-parent`` would accept for that standalone laser job.
 
     ``deleted_only=true`` inverts the soft-delete filter and returns ONLY the
     company's soft-deleted work orders, each carrying ``is_deleted`` / ``deleted_at`` /
@@ -2793,6 +2806,16 @@ def list_work_orders(
             # shadows the fastapi module in this function (see the archive gate above).
             raise HTTPException(status_code=404, detail="Part not found")
         query = query.filter(WorkOrder.part_id == part_id)
+
+    if eligible_laser_parent_for is not None:
+        from app.services.laser_nest_unit_service import apply_eligible_laser_parent_filter
+
+        query = apply_eligible_laser_parent_filter(
+            query,
+            db,
+            company_id=company_id,
+            linking_work_order_id=eligible_laser_parent_for,
+        )
 
     if status:
         query = query.filter(WorkOrder.status == status)

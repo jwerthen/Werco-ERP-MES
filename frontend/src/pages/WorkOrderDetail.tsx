@@ -82,6 +82,7 @@ import {
   statusColor,
   Button,
   ComboBox,
+  type ComboBoxOption,
   FormField,
   InputDialog,
   LoadingButton,
@@ -101,6 +102,7 @@ import {
 } from '../utils/centralTime';
 import { formatOperationLabel, operationNumberText, sortOperationsForDisplay } from '../utils/operationLabel';
 import { formatShortQuantity, shortUnitLabel, SHORT_EPSILON } from '../utils/shortCount';
+import { parentAssemblyWorkOrderOption } from '../utils/parentAssemblyLink';
 import {
   isOpenEntriesRefusal,
   isOverrideReasonRefusal,
@@ -1004,6 +1006,10 @@ export default function WorkOrderDetail() {
   const [parentLinkOpen, setParentLinkOpen] = useState(false);
   const [parentLinkId, setParentLinkId] = useState('');
   const [parentLinkSaving, setParentLinkSaving] = useState(false);
+  const [parentLinkOptions, setParentLinkOptions] = useState<ComboBoxOption[]>([]);
+  const [parentLinkError, setParentLinkError] = useState(false);
+  const [parentLinkLoading, setParentLinkLoading] = useState(false);
+  const parentLinkRequestRef = useRef(0);
   const [previewNestId, setPreviewNestId] = useState<number | null>(null);
   // Nest replacement (migration 138): the open Replace dialog, the nest whose change
   // history is open, and the "also update these templates?" follow-up.
@@ -2018,6 +2024,53 @@ export default function WorkOrderDetail() {
     setAssemblyEditing(false);
     setAssemblyPartsError(false);
   };
+
+  useEffect(() => {
+    if (!parentLinkOpen || !workOrder) return;
+    const requestId = ++parentLinkRequestRef.current;
+    const linkingWorkOrderId = workOrder.id;
+    setParentLinkLoading(true);
+    setParentLinkError(false);
+    const currentParentId = workOrder.parent_work_order_id ?? null;
+    void api
+      .getWorkOrders({ eligible_laser_parent_for: linkingWorkOrderId })
+      .then(async rows => {
+        if (requestId !== parentLinkRequestRef.current) return;
+        const options = (Array.isArray(rows) ? rows : []).map(parentAssemblyWorkOrderOption);
+        if (currentParentId != null && !options.some(option => option.value === String(currentParentId))) {
+          try {
+            const currentParent = await api.getWorkOrder(currentParentId);
+            if (requestId !== parentLinkRequestRef.current) return;
+            options.unshift(parentAssemblyWorkOrderOption(currentParent));
+          } catch {
+            if (requestId !== parentLinkRequestRef.current) return;
+            options.unshift({
+              value: String(currentParentId),
+              label: `Work order ${currentParentId}`,
+            });
+          }
+        }
+        setParentLinkOptions(options);
+      })
+      .catch(() => {
+        if (requestId !== parentLinkRequestRef.current) return;
+        // Keep the current parent selectable so a failed list load cannot
+        // hide No parent assembly and trap an existing link.
+        setParentLinkOptions(
+          currentParentId != null
+            ? [{ value: String(currentParentId), label: `Work order ${currentParentId}` }]
+            : []
+        );
+        setParentLinkError(true);
+      })
+      .finally(() => {
+        if (requestId !== parentLinkRequestRef.current) return;
+        setParentLinkLoading(false);
+      });
+    return () => {
+      parentLinkRequestRef.current += 1;
+    };
+  }, [parentLinkOpen, workOrder?.id, workOrder?.parent_work_order_id]);
 
   useEffect(() => {
     if (!assemblyEditing) return;
@@ -3414,6 +3467,7 @@ export default function WorkOrderDetail() {
                 className="btn-secondary btn-sm mt-2"
                 onClick={() => {
                   setParentLinkId(workOrder.parent_work_order_id ? String(workOrder.parent_work_order_id) : '');
+                  setParentLinkError(false);
                   setParentLinkOpen(true);
                 }}
                 data-testid="link-parent-assembly"
@@ -5193,18 +5247,33 @@ export default function WorkOrderDetail() {
           saved, 403, network) keeps the dialog open beside the action; a refusal
           that means the job moved (400 not on hold, 404, 409) closes it and
           re-reads the page — see handleConfirmResume. */}
-      <Modal open={parentLinkOpen} onClose={() => setParentLinkOpen(false)} size="md">
+      <Modal open={parentLinkOpen} onClose={() => setParentLinkOpen(false)} size="lg">
         <h3 className="text-lg font-semibold">Link parent assembly</h3>
+        <p className="mt-2 text-sm text-fd-body">
+          Pick the assembly work order this nest package is cutting for. Choose{' '}
+          <span className="font-medium">No parent assembly</span> to unlink.
+        </p>
         <div className="mt-4">
-          <FormField label="Parent assembly work order id">
+          {parentLinkError && (
+            <p className="mb-2 text-sm text-fd-red" role="alert">
+              Could not load assembly work orders.
+            </p>
+          )}
+          <FormField label="Parent assembly work order">
             {({ id }) => (
-              <input
+              <ComboBox
                 id={id}
-                type="number"
-                min={1}
-                className="input"
+                ariaLabel="Parent assembly work order"
+                options={parentLinkOptions}
                 value={parentLinkId}
-                onChange={e => setParentLinkId(e.target.value)}
+                onChange={setParentLinkId}
+                emptyOptionLabel="No parent assembly"
+                placeholder={parentLinkLoading ? 'Loading assembly work orders…' : 'Search assembly work orders'}
+                noResultsLabel="No matching assembly work order."
+                disabled={parentLinkSaving || parentLinkLoading}
+                minPopupWidth={560}
+                nowrapLabels
+                className="input w-full"
               />
             )}
           </FormField>

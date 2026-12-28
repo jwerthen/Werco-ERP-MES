@@ -22,6 +22,8 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import api from '../services/api';
 import WorkOrderDetail from './WorkOrderDetail';
 import { LaserNestPackagePreview } from '../types';
+import { selectComboBoxOption, typeInComboBox } from '../test-utils/comboBox';
+import { ToastProvider } from '../components/ui';
 
 const mockNavigate = jest.fn();
 
@@ -56,6 +58,7 @@ jest.mock('../services/api', () => ({
     previewLaserNestPackageStandalone: jest.fn(),
     importLaserNestPackageStandalone: jest.fn(),
     getParts: jest.fn().mockResolvedValue([]),
+    getWorkOrders: jest.fn().mockResolvedValue([]),
     setLaserNestUnit: jest.fn(),
     linkLaserWorkOrderParent: jest.fn(),
   },
@@ -103,13 +106,41 @@ const standaloneNestWorkOrder = {
 
 function renderDetail() {
   return render(
-    <MemoryRouter initialEntries={['/work-orders/42']}>
-      <Routes>
-        <Route path="/work-orders/:id" element={<WorkOrderDetail />} />
-      </Routes>
-    </MemoryRouter>
+    <ToastProvider>
+      <MemoryRouter initialEntries={['/work-orders/42']}>
+        <Routes>
+          <Route path="/work-orders/:id" element={<WorkOrderDetail />} />
+        </Routes>
+      </MemoryRouter>
+    </ToastProvider>
   );
 }
+
+const miratechHousing = {
+  id: 82,
+  work_order_number: 'WO-20261208-082',
+  part_id: 11,
+  part_number: 'M3-80S-70S-30PF-J',
+  part_name: 'M3-80S-70S-30PF-J-HSG',
+  part_type: 'assembly',
+  work_order_type: 'production',
+  status: 'draft',
+  customer_name: 'Miratech',
+  customer_po: 'PO-MIRA-4412',
+};
+
+const otherAssembly = {
+  id: 90,
+  work_order_number: 'WO-20260102-001',
+  part_id: 1,
+  part_number: 'WERCO-001',
+  part_name: 'Mounting Bracket Assembly',
+  part_type: 'assembly',
+  work_order_type: 'production',
+  status: 'in_progress',
+  customer_name: 'ACME Corp',
+  customer_po: null,
+};
 
 describe('WorkOrderDetail — standalone (part-less) laser nest WO', () => {
   beforeEach(() => {
@@ -129,6 +160,8 @@ describe('WorkOrderDetail — standalone (part-less) laser nest WO', () => {
     mockedApi.getActiveUsers.mockResolvedValue([]);
     mockedApi.getUsers.mockResolvedValue([]);
     mockedApi.getDocuments.mockResolvedValue([]);
+    mockedApi.getWorkOrders.mockResolvedValue([miratechHousing, otherAssembly]);
+    mockedApi.linkLaserWorkOrderParent.mockResolvedValue({ ...standaloneNestWorkOrder, parent_work_order_id: 82 });
   });
 
   it('renders the WO without a part and suppresses the "No BOM" nudge', async () => {
@@ -156,6 +189,92 @@ describe('WorkOrderDetail — standalone (part-less) laser nest WO', () => {
   it('offers Link parent assembly on a part-less laser WO', async () => {
     renderDetail();
     expect(await screen.findByTestId('link-parent-assembly')).toBeInTheDocument();
+  });
+
+  it('searches and links a Miratech housing from the parent assembly picker', async () => {
+    renderDetail();
+    fireEvent.click(await screen.findByTestId('link-parent-assembly'));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Parent assembly work order')).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/parent assembly work order id/i)).not.toBeInTheDocument();
+
+    await waitFor(() =>
+      expect(mockedApi.getWorkOrders).toHaveBeenCalledWith({ eligible_laser_parent_for: 42 })
+    );
+    const picker = await within(dialog).findByRole('combobox', { name: 'Parent assembly work order' });
+    const list = typeInComboBox(picker, 'Miratech');
+    expect(within(list).getByRole('option', { name: /WO-20261208-082/ })).toBeInTheDocument();
+    expect(within(list).queryByRole('option', { name: /WO-20260102-001/ })).not.toBeInTheDocument();
+    fireEvent.click(within(list).getByRole('option', { name: /WO-20261208-082/ }));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /save link/i }));
+    await waitFor(() => expect(mockedApi.linkLaserWorkOrderParent).toHaveBeenCalledWith(42, 82));
+  });
+
+  it('clears the parent assembly link with No parent assembly', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...standaloneNestWorkOrder,
+      parent_work_order_id: 82,
+    });
+    renderDetail();
+    fireEvent.click(await screen.findByTestId('link-parent-assembly'));
+    const dialog = await screen.findByRole('dialog');
+    const picker = await within(dialog).findByRole('combobox', { name: 'Parent assembly work order' });
+    await waitFor(() => expect(picker).toHaveValue(
+      'WO-20261208-082 — M3-80S-70S-30PF-J · M3-80S-70S-30PF-J-HSG (Miratech, Draft)'
+    ));
+    selectComboBoxOption(picker, 'No parent assembly');
+    fireEvent.click(within(dialog).getByRole('button', { name: /save link/i }));
+    await waitFor(() => expect(mockedApi.linkLaserWorkOrderParent).toHaveBeenCalledWith(42, null));
+  });
+
+  it('keeps a currently linked parent visible when it is missing from the eligible list', async () => {
+    mockedApi.getWorkOrder.mockImplementation(async (id: number) => {
+      if (id === 77) {
+        return {
+          id: 77,
+          work_order_number: 'WO-OLD-PARENT',
+          part_number: 'ASM-OLD',
+          part_name: 'Retired housing',
+          customer_name: 'Miratech',
+          status: 'complete',
+        };
+      }
+      return { ...standaloneNestWorkOrder, parent_work_order_id: 77 };
+    });
+    mockedApi.getWorkOrders.mockResolvedValue([otherAssembly]);
+    renderDetail();
+    fireEvent.click(await screen.findByTestId('link-parent-assembly'));
+    const dialog = await screen.findByRole('dialog');
+    const picker = await within(dialog).findByRole('combobox', { name: 'Parent assembly work order' });
+    await waitFor(() =>
+      expect(picker).toHaveValue('WO-OLD-PARENT — ASM-OLD · Retired housing (Miratech, Complete)')
+    );
+  });
+
+  it('shows an error when eligible parent assembly work orders cannot be loaded', async () => {
+    mockedApi.getWorkOrders.mockRejectedValue(new Error('network'));
+    renderDetail();
+    fireEvent.click(await screen.findByTestId('link-parent-assembly'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load assembly work orders.');
+    expect(screen.getByRole('combobox', { name: 'Parent assembly work order' })).toBeInTheDocument();
+  });
+
+  it('still unlinks when the eligible parent list fails to load', async () => {
+    mockedApi.getWorkOrder.mockResolvedValue({
+      ...standaloneNestWorkOrder,
+      parent_work_order_id: 82,
+    });
+    mockedApi.getWorkOrders.mockRejectedValue(new Error('network'));
+    renderDetail();
+    fireEvent.click(await screen.findByTestId('link-parent-assembly'));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not load assembly work orders.');
+    const picker = within(dialog).getByRole('combobox', { name: 'Parent assembly work order' });
+    await waitFor(() => expect(picker).toHaveValue('Work order 82'));
+    selectComboBoxOption(picker, 'No parent assembly');
+    fireEvent.click(within(dialog).getByRole('button', { name: /save link/i }));
+    await waitFor(() => expect(mockedApi.linkLaserWorkOrderParent).toHaveBeenCalledWith(42, null));
   });
 
   it('shows the Laser Nest Package card with manage actions on a laser_cutting WO', async () => {
