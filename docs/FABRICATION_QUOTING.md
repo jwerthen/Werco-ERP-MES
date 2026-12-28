@@ -23,16 +23,16 @@ The engine rolls repeated BOM demand before calculating costs. Batch setup uses 
 
 CSV hardware import provides explicit header mapping, optional repeated terms, a row preview, and separate BOM-only or BOM-with-offer modes. It records file hash and source record for each proposed item. Duplicate identities require demand/supply reconciliation; multi-row price tiers use the hardware editor. Imports clear affected completion/source reviews and leave offers unapproved. CSV uploads and mapping do not constitute live supplier-price retrieval.
 
-An estimate includes an engine version, input hash, calculation date, source evidence, review assumptions, detailed cost lines and totals. A price refresh does not modify a prior approved revision. Internal cost precision is six decimal places at output; the UI formats money for reading. ERP handoff currently requires USD because legacy ERP quote records do not store currency.
+An estimate includes an engine version, input hash, complete `package_identity_hash` (plan + engine version + calculation date + attached source file/analysis hashes), calculation date, source evidence, review assumptions, detailed cost lines and totals. A price refresh does not modify a prior approved revision, and ERP handoff refuses (409) if recalculation changes totals, `engine_version`, or `package_identity_hash`. Internal cost precision is six decimal places at output; the UI formats money for reading. ERP handoff currently requires USD because legacy ERP quote records do not store currency.
 
 ## Implemented file processing
 
 | Input | Implemented | Review/coverage boundary |
 |---|---|---|
-| DXF | ezdxf entity/transform processing, physical-unit normalization, curve lengths, loops and hole observations | Cut/mark/bend layer meaning and executed pierces need confirmation. Unsupported/invalid/overlapping geometry is reported. |
+| DXF | ezdxf entity/transform processing, physical-unit normalization, curve lengths, loops, hole observations, and layer-filtered/deduplicated `cut_candidate_length_mm` + `candidate_pierce_count` alongside raw `measured_length_mm` | Cut/mark/bend layer meaning and executed pierces need confirmation; non-cut annotations, bend/etch layers, duplicates, and unclassified layers are surfaced explicitly. Unsupported/invalid/overlapping geometry is reported. |
 | STEP | OCCT/XDE definitions and occurrences, placed transforms, solid measurements, bounded display meshes | Geometry does not determine material, weld callouts, make/buy intent or a production route. |
 | Already-flat STEP sheet | Restricted constant-thickness planar-body qualification, cap/boundary comparison, candidate developed contours and through-holes | Candidate geometry requires estimator review. Bent, stepped and unsupported surfaces do not receive invented flats. |
-| PDF | All-page native extraction, text/vector/table evidence and page coverage; original PDF browser preview | Image-only pages and ambiguous engineering symbols remain visible. General OCR and automatic weld-symbol interpretation have not been qualified. |
+| PDF | All-page native extraction, text/words/table evidence and page coverage; original PDF browser preview (no vector path geometry extraction) | Image-only pages and ambiguous engineering symbols remain visible. General OCR and automatic weld-symbol interpretation have not been qualified. |
 | CSV | Bounded raw table cells, mapped hardware demand and optional supplier offers, row preview and exact source evidence | Identifiers, per-part quantities, price units, shared supply and offer applicability need explicit reconciliation before use. |
 
 Exact B-Rep measurements remain server-side. Three.js meshes are display derivatives with definition/occurrence mappings and documented tessellation tolerance, not production dimensions.

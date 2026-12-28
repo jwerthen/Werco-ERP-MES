@@ -25,6 +25,67 @@ MAX_OCCURRENCES = 5000
 MAX_VERTICES = 100000
 TOLERANCE_MM = 0.01
 
+_DXF_CUT_LAYERS = frozenset({"0", "CUT", "PROFILE", "OUTLINE", "LASER", "LASER_CUT", "PART", "GEOMETRY", "CONTOUR"})
+_DXF_BEND_ETCH_LAYERS = frozenset({"BEND", "BEND_UP", "BEND_DOWN", "ETCH", "MARK", "SCRIBE", "ENGRAVE", "FOLD"})
+_DXF_ANNOTATION_LAYERS = frozenset(
+    {
+        "DIM",
+        "DIMS",
+        "DIMENSION",
+        "DIMENSIONS",
+        "TITLEBLOCK",
+        "TITLE_BLOCK",
+        "TITLE",
+        "BORDER",
+        "FRAME",
+        "CENTER",
+        "CENTERLINE",
+        "CENTERLINES",
+        "TEXT",
+        "NOTES",
+        "ANNOTATION",
+        "ANNOTATIONS",
+        "DEFPOINTS",
+        "HATCH",
+        "VIEWPORT",
+    }
+)
+
+
+def _classify_dxf_layer(layer_name: str) -> str:
+    """Classify a DXF layer name into cut_candidate, bend_etch, annotation_ignored, or unclassified."""
+    cleaned = (layer_name or "0").strip().upper()
+    if cleaned in _DXF_ANNOTATION_LAYERS or any(
+        tok in cleaned for tok in ("TITLE", "DIM", "BORDER", "NOTE", "TEXT", "CENTER", "DEFPOINT")
+    ):
+        return "annotation_ignored"
+    if cleaned in _DXF_BEND_ETCH_LAYERS or any(tok in cleaned for tok in ("BEND", "ETCH", "SCRIBE", "MARK")):
+        return "bend_etch"
+    if cleaned in _DXF_CUT_LAYERS or any(tok in cleaned for tok in ("CUT", "PROFILE", "OUTLINE")):
+        return "cut_candidate"
+    return "unclassified"
+
+
+def _dxf_edge_dedup_key(edge: dict[str, Any]) -> tuple[Any, ...]:
+    """Order-invariant geometric key for detecting coincident duplicate cut segments (0.01 mm)."""
+    prim = edge["primitive"]
+    kind = prim["kind"]
+    if kind == "line":
+        p1 = (round(prim["start_mm"][0], 2), round(prim["start_mm"][1], 2))
+        p2 = (round(prim["end_mm"][0], 2), round(prim["end_mm"][1], 2))
+        return ("line", min(p1, p2), max(p1, p2))
+    center = (round(prim["center_mm"][0], 2), round(prim["center_mm"][1], 2))
+    radius = round(prim["radius_mm"], 2)
+    if kind == "circle":
+        return ("circle", center, radius)
+    return (
+        "arc",
+        center,
+        radius,
+        round(prim["start_radians"], 4),
+        round(prim["sweep_radians"], 4),
+    )
+
 
 def _version(name):
     try:
@@ -510,11 +571,82 @@ def _dxf(content, result, override):
         "layer_roles_unreviewed",
         "Cut/bend/marking/annotation layer roles and blank identity require estimator review; measured contours are candidates",
     )
+
+    # Layer-filtered, deduplicated laser-cut metrics alongside raw measured_length_mm
+    # (addresses Q-A Red Flag #7 where title blocks, dimensions, bends and duplicate edges
+    # inflated measured_length_mm when applied to a laser operation).
+    layer_summary: dict[str, dict[str, Any]] = {}
+    seen_cut_keys: set[tuple[Any, ...]] = set()
+    cut_candidate_length = 0.0
+    etch_bend_length = 0.0
+    ignored_annotation_length = 0.0
+    duplicate_edge_length = 0.0
+    unclassified_layers: set[str] = set()
+
+    for edge in edges:
+        layer_name = str(edge["source"].get("layer", "0"))
+        role = _classify_dxf_layer(layer_name)
+        entry = layer_summary.setdefault(layer_name, {"role": role, "entity_count": 0, "length_mm": 0.0})
+        entry["entity_count"] += 1
+        entry["length_mm"] += edge["length"]
+
+        if role == "annotation_ignored":
+            ignored_annotation_length += edge["length"]
+        elif role == "bend_etch":
+            etch_bend_length += edge["length"]
+        else:
+            if role == "unclassified":
+                unclassified_layers.add(layer_name)
+            dedup_key = _dxf_edge_dedup_key(edge)
+            if dedup_key in seen_cut_keys:
+                duplicate_edge_length += edge["length"]
+            else:
+                seen_cut_keys.add(dedup_key)
+                cut_candidate_length += edge["length"]
+
+    for entry in layer_summary.values():
+        entry["length_mm"] = round(entry["length_mm"], 6)
+
+    cut_valid_contours = [
+        c
+        for c in valid
+        if c["sources"]
+        and all(
+            _classify_dxf_layer(str(src.get("layer", "0"))) not in ("annotation_ignored", "bend_etch")
+            for src in c["sources"]
+        )
+    ]
+    if ignored_annotation_length > 0.0 or duplicate_edge_length > 0.0 or etch_bend_length > 0.0:
+        _issue(
+            result,
+            "dxf_non_cut_or_duplicate_geometry_detected",
+            (
+                f"Detected non-cut/duplicate DXF geometry (annotations={ignored_annotation_length:.2f} mm, "
+                f"bend/etch={etch_bend_length:.2f} mm, duplicates={duplicate_edge_length:.2f} mm); "
+                "use cut_candidate_length_mm and review layers before quoting laser cut length"
+            ),
+            severity="warning",
+        )
+    if unclassified_layers:
+        _issue(
+            result,
+            "unclassified_dxf_layers",
+            f"Unclassified DXF layers included in cut_candidate_length_mm require review: {', '.join(sorted(unclassified_layers))}",
+            severity="warning",
+        )
+
     result["geometry"] = {
         "units": "mm",
         "contours": contours,
         "primitives": [dict(e["primitive"], source=e["source"], length_mm=e["length"]) for e in edges],
         "measured_length_mm": sum(e["length"] for e in edges),
+        "cut_candidate_length_mm": cut_candidate_length,
+        "etch_bend_length_mm": etch_bend_length,
+        "ignored_annotation_length_mm": ignored_annotation_length,
+        "duplicate_edge_length_mm": duplicate_edge_length,
+        "candidate_pierce_count": len(cut_valid_contours),
+        "layer_summary": layer_summary,
+        "unclassified_layers": sorted(unclassified_layers),
         "bounds_mm": (
             [min(p[i] for p in primitive_bounds) for i in (0, 1)]
             + [max(p[i] for p in primitive_bounds) for i in (0, 1)]

@@ -240,6 +240,21 @@ def _evaluate(plan, as_of):
                         "cost": _text(cost, money=True),
                     }
                 )
+                # Surface directly attached rows that will be skipped on a buy part
+                # (Q-A Red Flag #2: prevents silent disappearance when toggling make/buy).
+                skipped_counts = {
+                    group: sum(1 for row in getattr(plan, group) if row.part_id == part.id)
+                    for group in ("materials", "operations", "hardware")
+                }
+                non_zero = {k: v for k, v in skipped_counts.items() if v > 0}
+                if non_zero:
+                    detail = ", ".join(f"{v} {k}" for k, v in non_zero.items())
+                    issue(
+                        "buy_part_ignored_lines",
+                        f"parts.{i}",
+                        f"Purchased part {part.id} has {detail} attached that are excluded from make-cost rollup.",
+                        severity="warning",
+                    )
 
     for i, material in enumerate(plan.materials):
         if not active(material.part_id):

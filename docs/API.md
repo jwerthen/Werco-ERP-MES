@@ -14255,7 +14255,10 @@ when an estimate is approved and handed off in Fabrication Quoting (`/fabricatio
 >   `POST /quotes/{id}/generate-pdf` on a quote not yet issued, and the quote email path,
 >   `POST /document-deliveries/preview` and
 >   `POST /document-deliveries/{id}/send`. The send re-checks the gate, so a preview prepared before the
->   gate existed cannot reach SMTP.
+>   gate existed cannot reach SMTP. When `POST /quotes/{id}/send` or `PUT /quotes/{id}` transitions a
+>   quote into `sent` or `accepted`, its `STATUS_CHANGE` audit row also records a SHA-256
+>   `revision_evidence_snapshot` capturing every line's quoted revision, the linked part's current
+>   revision, and any `stale_lines` mismatch without blocking contractual older-revision quotes.
 > - **`generate-pdf` holds the gate until the quote is issued.** A `draft`, `pending`, `rejected` or
 >   `expired` quote is refused (the last two are reachable from `draft` without a send, so a PDF of one
 >   would be the first customer document). A `sent`, `accepted` or `converted` quote reprints the
