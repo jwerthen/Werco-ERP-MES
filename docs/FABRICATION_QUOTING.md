@@ -14,6 +14,7 @@ This subsystem implements a new estimator workspace, assembly/cost domain and im
 6. Calculate and save. Resolve blocking issues, review the cost and selling margin, and approve a frozen revision. Further editing requires a new draft revision.
 7. Create an ERP draft quote or export the approved manufacturing package. Handoff retries return the existing result. Sending to customers and creating released production BOMs/work orders are separate actions.
 8. Record operation actuals against an approved revision. Distinguish complete observations from partial measurements; unknown time is not zero.
+9. Inspect read-only estimate-vs-actual variance (`GET /api/v1/fabrication-quotes/{id}/variance`) across handed-off work orders, live `TimeEntry` labor (excluding `import`/`backfill` entries, which are tallied separately), `JobCost` records, and manual actual observations, plus tenant-wide shadow calibration readiness (`GET /api/v1/fabrication-quotes/analytics/calibration-summary`, `shadow_only: true`, gated at `n >= 20` paired observations per process).
 
 ## Cost contract
 
