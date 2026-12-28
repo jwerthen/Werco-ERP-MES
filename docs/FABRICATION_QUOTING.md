@@ -14,6 +14,7 @@ This subsystem implements a new estimator workspace, assembly/cost domain and im
 6. Calculate and save. Resolve blocking issues, review the cost and selling margin, and approve a frozen revision. Further editing requires a new draft revision.
 7. Create an ERP draft quote or export the approved manufacturing package. Handoff retries return the existing result. Sending to customers and creating released production BOMs/work orders are separate actions.
 8. Record operation actuals against an approved revision. Distinguish complete observations from partial measurements; unknown time is not zero.
+9. Inspect read-only estimate-vs-actual variance (`GET /api/v1/fabrication-quotes/{id}/variance`) across handed-off work orders, live `TimeEntry` labor (excluding `import`/`backfill` entries, which are tallied separately), `JobCost` records, and manual actual observations, plus tenant-wide shadow calibration readiness (`GET /api/v1/fabrication-quotes/analytics/calibration-summary`, `shadow_only: true`, gated at `n >= 20` paired observations per process).
 
 ## Cost contract
 
@@ -23,21 +24,32 @@ The engine rolls repeated BOM demand before calculating costs. Batch setup uses 
 
 CSV hardware import provides explicit header mapping, optional repeated terms, a row preview, and separate BOM-only or BOM-with-offer modes. It records file hash and source record for each proposed item. Duplicate identities require demand/supply reconciliation; multi-row price tiers use the hardware editor. Imports clear affected completion/source reviews and leave offers unapproved. CSV uploads and mapping do not constitute live supplier-price retrieval.
 
-An estimate includes an engine version, input hash, calculation date, source evidence, review assumptions, detailed cost lines and totals. A price refresh does not modify a prior approved revision. Internal cost precision is six decimal places at output; the UI formats money for reading. ERP handoff currently requires USD because legacy ERP quote records do not store currency.
+An estimate includes an engine version, input hash, complete `package_identity_hash` (plan + engine version + calculation date + attached source file/analysis hashes), calculation date, source evidence, review assumptions, detailed cost lines and totals. A price refresh does not modify a prior approved revision, and ERP handoff refuses (409) if recalculation changes totals, `engine_version`, or `package_identity_hash`. Internal cost precision is six decimal places at output; the UI formats money for reading. ERP handoff currently requires USD because legacy ERP quote records do not store currency.
 
 ## Implemented file processing
 
 | Input | Implemented | Review/coverage boundary |
 |---|---|---|
-| DXF | ezdxf entity/transform processing, physical-unit normalization, curve lengths, loops and hole observations | Cut/mark/bend layer meaning and executed pierces need confirmation. Unsupported/invalid/overlapping geometry is reported. |
+| DXF | ezdxf entity/transform processing, physical-unit normalization, curve lengths, loops, hole observations, and layer-filtered/deduplicated `cut_candidate_length_mm` + `candidate_pierce_count` alongside raw `measured_length_mm` | Cut/mark/bend layer meaning and executed pierces need confirmation; non-cut annotations, bend/etch layers, duplicates, and unclassified layers are surfaced explicitly. Unsupported/invalid/overlapping geometry is reported. |
 | STEP | OCCT/XDE definitions and occurrences, placed transforms, solid measurements, bounded display meshes | Geometry does not determine material, weld callouts, make/buy intent or a production route. |
 | Already-flat STEP sheet | Restricted constant-thickness planar-body qualification, cap/boundary comparison, candidate developed contours and through-holes | Candidate geometry requires estimator review. Bent, stepped and unsupported surfaces do not receive invented flats. |
-| PDF | All-page native extraction, text/vector/table evidence and page coverage; original PDF browser preview | Image-only pages and ambiguous engineering symbols remain visible. General OCR and automatic weld-symbol interpretation have not been qualified. |
+| PDF | All-page native extraction, text/words/table evidence and page coverage; original PDF browser preview (no vector path geometry extraction) | Image-only pages and ambiguous engineering symbols remain visible. General OCR and automatic weld-symbol interpretation have not been qualified. |
 | CSV | Bounded raw table cells, mapped hardware demand and optional supplier offers, row preview and exact source evidence | Identifiers, per-part quantities, price units, shared supply and offer applicability need explicit reconciliation before use. |
 
 Exact B-Rep measurements remain server-side. Three.js meshes are display derivatives with definition/occurrence mappings and documented tessellation tolerance, not production dimensions.
 
 The baseline nest (`solver_tier: "T0"`, default) is a deterministic **conservative envelope placement** with stock containment, spacing, rotation, material and quantity checks. Opting into **`solver_tier: "T1"`** runs a bounded **true-shape polygon + part-in-hole** counted-work quote nest (interlocking concave shapes such as L-brackets and placing smaller parts inside interior cutouts when allowed by explicit rotation/grain constraints). Both tiers pass through an **independent geometry/grain/spacing/demand validator** (`validate_nest_result`) before any layout is returned or saved, and support optional **guillotine remnant-drop credit** estimation (informational net cost alongside whole-sheet stock cash). Attached DXF/STEP files can auto-feed true-shape contours and holes directly into the nesting workspace via `GET /api/v1/fabrication-quotes/{id}/nest-candidates`. Neither tier claims a mathematical optimality proof or produces production NC/common-line code.
+
+## RFQ intake triage (L0–L3) & review-gated auto-drafting
+
+The `Triage` tab (backed by `backend/app/fabrication_quote/intake_triage.py` and `backend/app/api/endpoints/fabrication_quote_intake.py`) runs deterministic, evidence-anchored intake classification on attached quote files:
+
+- **L0 (`Flat Blank Rapid-Quote Candidate`)**: Clean 2D flat DXF or prismatic STEP blanks with known units, layer-filtered cut candidates, and zero compliance/special-process escalations. Rates, quantities, and estimator release still require explicit sign-off.
+- **L1 (`Auto-Draft Ready`)**: Standard packages whose CAD/document candidates can pre-populate an unreviewed draft estimate (`POST /api/v1/fabrication-quotes/{id}/auto-draft`).
+- **L2 (`Specialist / Engineering Review Required`)**: Triggered by formed/bent STEP solids needing unfold, DFARS specialty metals, AS9102 FAI/PPAP flowdowns, Nadcap/outside special processes, GD&T or tight tolerances, DXF unit/topology issues, or OCR-required PDF pages.
+- **L3 (`Hard Compliance Stop`)**: Triggered by export-control indicators (`ITAR`, `EAR99`, `USML`, `ECCN`, `DDTC`, `CUI`, `22 CFR 12x`). Sets `cloud_ai_blocked = true` and requires export classification confirmation before external sharing.
+
+Auto-drafting preserves all existing human-reviewed items, retains every STEP occurrence count in BOM edges, filters non-cut DXF annotation/border layers from laser cut candidates, leaves shop rates/speeds blank (`null`), marks every generated item `reviewed = false`, and compiles a customer-facing clarification RFI draft without exposing internal costs or margins.
 
 ## Local demo
 
@@ -78,6 +90,8 @@ Worker inputs are capped at 25 MiB per file, 100 files/100 MiB per quote; quote 
 
 - Migration **106** creates fabrication quotes, immutable revisions, source files and actual observations; it performs no legacy-data migration.
 - Migration **107** adds the versioned process-profile library. Applying a template requires new job review; a saved template is not a manufacturing approval.
+- Migration **161** adds append-only, effective-dated `fabrication_rate_books` (work-center rates, laser speed/pierce tables, brake/weld/secondary defaults, explicitly tagged `uncalibrated_guardrail` / `shop_reviewed` / `calibrated`) and `fabrication_material_catalog` (normalized alloy/spec/form/nominal thickness/tolerance/sheet dimensions and `base + surcharge + freight` price stack with component validity dates), exposed under `/api/v1/fabrication-quote-catalog`.
+- `evaluate_plan` preserves honest `totals.total_cost = null` when any bucket is unknown while returning additive `partial_estimate` (P50/P80 bands) and prioritized `review_tasks`; `Evidence` supports optional typed `FieldProvenance`, and `WeldRecipe` supports optional `arc_on_factor` and `fitup_seconds`.
 - All records are company scoped. Effective `purchasing:view` governs reads; writes additionally require `purchasing:create`. Read-only company contexts cannot mutate records.
 - Each write uses an expected revision and atomic audit logging. PostgreSQL and SQLite database controls prevent modification/deletion of frozen evidence. PostgreSQL direct client roles are denied access.
 - Source bytes and analysis are stored in immutable rows for the pilot. Revision manifests reference their hashes rather than copying mesh/document data on every save. An object-storage adapter can replace binary storage without changing source identity.

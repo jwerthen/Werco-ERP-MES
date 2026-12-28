@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session
 from app.db.tenant_filter import tenant_query
 from app.models.part import Part
 from app.models.scrap_reason import ScrapReasonCode
-from app.models.time_entry import BASELINE_EXCLUDED_SOURCES, TimeEntry
+from app.models.time_entry import BASELINE_EXCLUDED_SOURCES, TimeEntry, TimeEntryType
 from app.models.work_order import WorkOrder, WorkOrderOperation
 from app.schemas.analytics import FPYGroup, FPYResponse, ScrapParetoBucket, ScrapParetoResponse
 from app.services.company_time import company_window
@@ -211,6 +211,67 @@ def get_fpy_rty(
     if rty_by_wo:
         overall_rty = round(sum(rty_by_wo.values()) / len(rty_by_wo) * 100.0, 1)
 
+    # Hidden-factory labor hours & scrap-reason coding coverage in the same window
+    # (provenance-filtered: excludes import/backfill from baseline and tallies them separately).
+    labor_query = (
+        db.query(
+            TimeEntry.entry_type,
+            TimeEntry.source,
+            TimeEntry.duration_hours,
+            TimeEntry.clock_in,
+            TimeEntry.clock_out,
+            TimeEntry.quantity_scrapped,
+            TimeEntry.scrap_reason_code_id,
+        )
+        .outerjoin(WorkOrder, TimeEntry.work_order_id == WorkOrder.id)
+        .filter(
+            TimeEntry.company_id == company_id,
+            TimeEntry.clock_in >= start_dt,
+            TimeEntry.clock_in < end_dt,
+            or_(WorkOrder.id.is_(None), WorkOrder.is_deleted == False),  # noqa: E712
+        )
+    )
+    if work_center_id:
+        labor_query = labor_query.filter(TimeEntry.work_center_id == work_center_id)
+    if part_id:
+        labor_query = labor_query.filter(WorkOrder.part_id == part_id)
+
+    productive_hrs = 0.0
+    rework_hrs = 0.0
+    downtime_hrs = 0.0
+    excluded_hrs = 0.0
+    total_scrap_units = 0.0
+    coded_scrap_units = 0.0
+
+    for row in labor_query.all():
+        hrs = 0.0
+        if row.duration_hours is not None and row.duration_hours >= 0:
+            hrs = float(row.duration_hours)
+        elif row.clock_in is not None and row.clock_out is not None:
+            hrs = max(0.0, (row.clock_out - row.clock_in).total_seconds() / 3600.0)
+
+        if row.source in BASELINE_EXCLUDED_SOURCES:
+            excluded_hrs += hrs
+            continue
+
+        etype = row.entry_type.value if hasattr(row.entry_type, "value") else str(row.entry_type or "")
+        if etype in (TimeEntryType.SETUP.value, TimeEntryType.RUN.value, TimeEntryType.INSPECTION.value):
+            productive_hrs += hrs
+        elif etype == TimeEntryType.REWORK.value:
+            rework_hrs += hrs
+        elif etype == TimeEntryType.DOWNTIME.value:
+            downtime_hrs += hrs
+
+        scrap_qty = float(row.quantity_scrapped or 0.0)
+        if scrap_qty > 0.0:
+            total_scrap_units += scrap_qty
+            if row.scrap_reason_code_id is not None:
+                coded_scrap_units += scrap_qty
+
+    denom_hrs = productive_hrs + rework_hrs
+    hidden_rework_pct = round((rework_hrs / denom_hrs) * 100.0, 1) if denom_hrs > 0 else None
+    scrap_coded_pct = round((coded_scrap_units / total_scrap_units) * 100.0, 1) if total_scrap_units > 0 else None
+
     return FPYResponse(
         period_start=start,
         period_end=end,
@@ -218,6 +279,12 @@ def get_fpy_rty(
         overall_rty_pct=overall_rty,
         by_part=part_rows,
         by_work_center=wc_rows,
+        productive_labor_hours=round(productive_hrs, 2),
+        rework_labor_hours=round(rework_hrs, 2),
+        downtime_labor_hours=round(downtime_hrs, 2),
+        hidden_factory_rework_pct=hidden_rework_pct,
+        excluded_backfill_import_hours=round(excluded_hrs, 2),
+        scrap_reason_coded_pct=scrap_coded_pct,
         generated_at=datetime.utcnow(),
     )
 
