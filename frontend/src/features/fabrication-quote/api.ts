@@ -1,5 +1,5 @@
 import api from '../../services/api';
-import type { ActualObservation, AutoDraftApplyResponse, CalculationResult, IntakeTriageReport, NestCandidatesResponse, ProcessProfile, ProcessProfileWrite, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary } from './types';
+import type { ActualObservation, AutoDraftApplyResponse, CalculationResult, CommercialTerms, DueDatePromiseResult, IntakeTriageReport, NestCandidatesResponse, ProcessProfile, ProcessProfileWrite, QuantityTier, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary, SaveCommercialTermsPayload } from './types';
 
 const base = '/fabrication-quotes';
 export const fabricationQuoteApi = {
@@ -32,4 +32,8 @@ export const fabricationQuoteApi = {
   intakeTriage: (id: number) => api.request<IntakeTriageReport>({ method: 'GET', url: `${base}/${id}/intake-triage` }),
   previewAutoDraft: (id: number, body: { default_quantity?: string; include_assumptions?: boolean; mode?: 'merge' | 'replace_unreviewed' }) => api.request<{ quote_id: number; revision: number; added_summary: AutoDraftApplyResponse['added_summary']; proposed_plan: QuotePlan; calculation: CalculationResult; triage: IntakeTriageReport }>({ method: 'POST', url: `${base}/${id}/auto-draft/preview`, data: body }),
   applyAutoDraft: (id: number, body: { expected_revision: number; default_quantity?: string; include_assumptions?: boolean; mode?: 'merge' | 'replace_unreviewed' }) => api.request<AutoDraftApplyResponse>({ method: 'POST', url: `${base}/${id}/auto-draft`, data: body }),
+  commercial: (id: number) => api.request<CommercialTerms>({ method: 'GET', url: `${base}/${id}/commercial` }),
+  saveCommercial: (id: number, data: SaveCommercialTermsPayload) => api.request<CommercialTerms>({ method: 'PUT', url: `${base}/${id}/commercial`, data }),
+  computeDueDatePromise: (id: number, data: { engineering_days?: number; material_procurement_days?: number; outside_service_days?: number; include_contingent_rfq?: boolean; buffer_factor?: number }) => api.request<DueDatePromiseResult>({ method: 'POST', url: `${base}/${id}/due-date-promise`, data }),
+  computeQuantityTiers: (id: number, quantities: string[]) => api.request<{ quote_id: number; currency: string; quantity_tiers: QuantityTier[] }>({ method: 'POST', url: `${base}/${id}/quantity-tiers/compute`, data: { quantities } }),
 };

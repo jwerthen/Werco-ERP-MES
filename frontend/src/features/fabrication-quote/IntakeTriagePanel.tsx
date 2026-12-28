@@ -39,6 +39,7 @@ const tabLabels: Record<QuoteWorkspaceTab, string> = {
   sources: 'Sources',
   triage: 'Triage',
   review: 'Review',
+  commercial: 'Commercial',
   history: 'History',
 };
 

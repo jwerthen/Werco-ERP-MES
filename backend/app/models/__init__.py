@@ -47,6 +47,7 @@ from .estimate_workbench import (
 )
 from .fabrication_quote import FabricationQuote, FabricationQuoteActual, FabricationQuoteFile, FabricationQuoteRevision
 from .fabrication_quote_catalog import FabricationMaterialCatalog, FabricationRateBook
+from .fabrication_quote_commercial import FabricationQuoteCommercial
 from .fabrication_quote_profile import FabricationQuoteProfile
 from .first_day_checklist import FirstDayChecklist
 from .governance import (
@@ -480,6 +481,7 @@ __all__ = [
     "CARStatus",
     "CARType",
     "FAIStatus",
+    "FabricationQuoteCommercial",
     "Quote",
     "QuoteLine",
     "QuoteStatus",
