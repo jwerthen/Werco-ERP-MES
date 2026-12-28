@@ -38,7 +38,7 @@ An estimate includes an engine version, input hash, complete `package_identity_h
 
 Exact B-Rep measurements remain server-side. Three.js meshes are display derivatives with definition/occurrence mappings and documented tessellation tolerance, not production dimensions.
 
-The baseline nest is a deterministic **conservative envelope placement** with stock containment, spacing, rotation, material and quantity checks. It can overestimate material and does not prove minimum sheet count. It produces no NC code, bend collision simulation, common-line cutting or part-in-hole manufacturing strategy.
+The baseline nest (`solver_tier: "T0"`, default) is a deterministic **conservative envelope placement** with stock containment, spacing, rotation, material and quantity checks. Opting into **`solver_tier: "T1"`** runs a bounded **true-shape polygon + part-in-hole** counted-work quote nest (interlocking concave shapes such as L-brackets and placing smaller parts inside interior cutouts when allowed by explicit rotation/grain constraints). Both tiers pass through an **independent geometry/grain/spacing/demand validator** (`validate_nest_result`) before any layout is returned or saved, and support optional **guillotine remnant-drop credit** estimation (informational net cost alongside whole-sheet stock cash). Attached DXF/STEP files can auto-feed true-shape contours and holes directly into the nesting workspace via `GET /api/v1/fabrication-quotes/{id}/nest-candidates`. Neither tier claims a mathematical optimality proof or produces production NC/common-line code.
 
 ## RFQ intake triage (L0–L3) & review-gated auto-drafting
 

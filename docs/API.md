@@ -14181,6 +14181,13 @@ Fabrication Quoting RFQ intake triage & auto-draft endpoints (`app/api/endpoints
 | POST | `/fabrication-quotes/{quote_id}/auto-draft/preview` | Read-only preview of deterministic review-gated auto-draft `QuotePlan` and calculation | Yes (`purchasing:view`) |
 | POST | `/fabrication-quotes/{quote_id}/auto-draft` | Apply review-gated auto-draft onto a `draft` quote revision (optimistic concurrency via `expected_revision`, preserves human-reviewed items, writes audited `auto_draft` revision) | Yes (`purchasing:view`, `purchasing:create`) |
 
+Fabrication Quoting nesting auto-feed & independent validation endpoints (`app/api/endpoints/fabrication_quote_nesting.py`):
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| GET | `/fabrication-quotes/{quote_id}/nest-candidates` | Extract normalized true-shape outlines, interior holes, and recommended solver tier (`T0`/`T1`) from attached DXF (layer-filtered) and flat prismatic STEP files | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/nest-validate` | Independently verify any `T0` or `T1` nest layout against polygon containment, stock holes, edge margin, pairwise spacing / part-in-hole clearance, grain rotations, material/thickness match, and demand conservation | Yes (`purchasing:view`) |
+
 | Method | Endpoint | Description | Auth Required |
 |--------|----------|-------------|---------------|
 | GET | `/quotes/` | List quotes, newest first. `status` (`all` = full history; omitted excludes `converted` / `expired`; unknown value **422**), `customer`, `search`, `limit` 1–5000 (default 100), `offset` | Yes |

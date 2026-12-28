@@ -30,6 +30,7 @@ from app.api.endpoints import (
     exports,
     fabrication_quote_catalog,
     fabrication_quote_intake,
+    fabrication_quote_nesting,
     fabrication_quote_profiles,
     fabrication_quotes,
     first_day_checklist,
@@ -173,6 +174,7 @@ api_router.include_router(shipping.router, prefix="/shipping", tags=["Shipping"]
 api_router.include_router(quotes.router, prefix="/quotes", tags=["Quotes"])
 api_router.include_router(fabrication_quotes.router, prefix="/fabrication-quotes", tags=["Fabrication Quoting"])
 api_router.include_router(fabrication_quote_intake.router, prefix="/fabrication-quotes", tags=["Fabrication Quoting"])
+api_router.include_router(fabrication_quote_nesting.router, prefix="/fabrication-quotes", tags=["Fabrication Quoting"])
 api_router.include_router(
     fabrication_quote_profiles.router, prefix="/fabrication-quote-profiles", tags=["Fabrication Quoting"]
 )
