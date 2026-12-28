@@ -257,9 +257,9 @@ describe('WorkOrders — Laser Nest badge', () => {
     expect(identity).not.toHaveClass('overflow-visible');
     expect(within(linkedRow).getByTestId('laser-nest-badge')).toHaveTextContent('Laser Nest');
     expect(within(linkedRow).getByTestId('laser-nest-badge')).toHaveClass('shrink-0');
-    expect(within(linkedRow).getByTestId('unit-badge')).toHaveTextContent(
-      'UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345'
-    );
+    const unitBadge = within(linkedRow).getByTestId('unit-badge');
+    expect(unitBadge).toHaveTextContent('UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345');
+    expect(unitBadge).toHaveAttribute('title', 'UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345');
     expect(within(linkedRow).getByText('M3-80S-70S-30PF-J')).toBeInTheDocument();
     expect(within(linkedRow).getByText('M3-80S-70S-30PF-J-HSG')).toBeInTheDocument();
   });

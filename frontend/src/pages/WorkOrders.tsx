@@ -290,13 +290,7 @@ function WorkOrderIdentitySecondary({ wo }: { wo: WorkOrderSummary }) {
       className="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden"
     >
       {laser ? <LaserNestBadge /> : null}
-      {unit ? (
-        <UnitBadge
-          unitNumber={wo.unit_number}
-          size="sm"
-          className="min-w-0 max-w-full overflow-hidden"
-        />
-      ) : null}
+      {unit ? <UnitBadge unitNumber={wo.unit_number} size="sm" truncate /> : null}
     </span>
   );
 }

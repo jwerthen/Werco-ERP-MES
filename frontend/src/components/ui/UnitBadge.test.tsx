@@ -113,11 +113,23 @@ describe('UnitBadge', () => {
     });
   });
 
-  it('lets a constrained parent shrink the number without dropping the UNIT label', () => {
+  it('does not cap or ellipsize the serial unless the caller asks to truncate', () => {
     render(<UnitBadge unitNumber="UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345" size="sm" />);
     const badge = screen.getByTestId('unit-badge');
-    expect(badge).toHaveClass('min-w-0');
+    expect(badge).not.toHaveClass('min-w-0');
+    expect(badge).not.toHaveClass('max-w-full');
+    expect(badge).not.toHaveAttribute('title');
     expect(badge).toHaveTextContent('Unit');
+    expect(badge).toHaveTextContent('UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345');
+  });
+
+  it('ellipsizes only when truncate is set, and keeps the full serial on the title', () => {
+    render(
+      <UnitBadge unitNumber="UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345" size="sm" truncate />
+    );
+    const badge = screen.getByTestId('unit-badge');
+    expect(badge).toHaveClass('min-w-0');
+    expect(badge).toHaveAttribute('title', 'UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345');
     expect(badge).toHaveTextContent('UNIT-VERY-LONG-CUSTOMER-SERIAL-241004812345');
   });
 });
