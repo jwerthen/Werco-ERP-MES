@@ -46,6 +46,7 @@ from .estimate_workbench import (
     QuoteMachinedLineItem,
 )
 from .fabrication_quote import FabricationQuote, FabricationQuoteActual, FabricationQuoteFile, FabricationQuoteRevision
+from .fabrication_quote_catalog import FabricationMaterialCatalog, FabricationRateBook
 from .fabrication_quote_commercial import FabricationQuoteCommercial
 from .fabrication_quote_profile import FabricationQuoteProfile
 from .first_day_checklist import FirstDayChecklist
@@ -245,6 +246,8 @@ __all__ = [
     "FabricationQuoteFile",
     "FabricationQuoteRevision",
     "FabricationQuoteProfile",
+    "FabricationRateBook",
+    "FabricationMaterialCatalog",
     "StockPiece",
     "StockPieceObservation",
     "QuoteNestingDraft",

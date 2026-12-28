@@ -600,6 +600,45 @@ describe('SPC page — API contract', () => {
     expect(within(panel('Process Capability')).queryByText('Capable')).not.toBeInTheDocument();
   });
 
+  it('refuses a green "Capable" tile and shows blockers/CI/chart when study_valid is false', async () => {
+    mockedApi.getSPCCapability.mockResolvedValue({
+      ...capability,
+      sample_count: 15,
+      cp: 2.4,
+      cpk: 2.1,
+      pp: 1.1,
+      ppk: 0.95,
+      is_capable: false,
+      sigma_within: 0.011,
+      sigma_overall: 0.024,
+      cpk_ci95_lower: 1.45,
+      cpk_ci95_upper: 2.75,
+      ppm_point: 0.0,
+      ppm_worst_ci95: 6.8,
+      study_valid: false,
+      is_stable: false,
+      is_normal: true,
+      is_autocorrelated: false,
+      recommended_chart: 'ISO_7870_8_ShortRun_Q_or_Z_Chart',
+      blockers: ['insufficient_sample_size(n=15<30)', 'process_not_in_statistical_control(Rule2_9SameSide)'],
+      warnings: ['supplementary_MR_Rule1(1)'],
+    });
+    await selectCharacteristic();
+
+    const cap = panel('Process Capability');
+    expect(within(cap).getByRole('alert')).toHaveTextContent('Not valid for capability');
+    expect(within(cap).getByText('insufficient_sample_size(n=15<30)')).toBeInTheDocument();
+    expect(within(cap).getByText('ISO 7870 8 ShortRun Q or Z Chart')).toBeInTheDocument();
+    expect(within(cap).getByText('0.01100')).toBeInTheDocument();
+    expect(within(cap).getByText('0.02400')).toBeInTheDocument();
+    expect(within(cap).getByText('[1.450, 2.750]')).toBeInTheDocument();
+    expect(within(cap).getByText('supplementary_MR_Rule1(1)')).toBeInTheDocument();
+
+    // Even with Cpk = 2.1, an invalid study must never claim "Capable" on any tile.
+    expect(within(capabilityTile('Cpk')).getByText('Study invalid')).toBeInTheDocument();
+    expect(within(cap).queryByText('Capable')).not.toBeInTheDocument();
+  });
+
   // =========================================================================
   // 4. WRITES
   // =========================================================================

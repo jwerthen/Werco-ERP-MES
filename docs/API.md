@@ -1177,7 +1177,7 @@ checkpoints and reports), spacing policies, and the original-DXF `/sources` atta
 saved revisions. No router mounts that prefix any more, so a request to any of them returns
 **404** (`backend/tests/api/test_quoting_cutover.py` pins it for the drafts, runs and
 buyer-PDF paths). New estimates, including their
-nesting, use `/fabrication-quotes` — see [FABRICATION_QUOTING.md](FABRICATION_QUOTING.md).
+nesting, use `/fabrication-quotes` — see [FABRICATION_QUOTING.md](FABRICATION_QUOTING.md). Read-only quote-to-production variance (`GET /fabrication-quotes/{id}/variance`) and shadow calibration readiness (`GET /fabrication-quotes/analytics/calibration-summary`) require effective `purchasing:view`, are strictly tenant-scoped, and never mutate quotes or rates. Effective-dated rate books and normalized sheet/raw material catalogs are managed under `/fabrication-quote-catalog` (`GET/POST /rate-books`, `GET /rate-books/active`, `GET /rate-books/industry-guardrail-template`, `GET /rate-books/{key}/revisions`, `GET/POST /materials`, `GET /materials/{key}/revisions`; reads require `purchasing:view`, writes require `purchasing:create`, all rows append-only immutable and tenant-scoped).
 
 The tables those routes wrote (migrations `101`, `102`, `103` and `105`) are kept as
 historical records; no route, service or job reads or writes them. Their database guards
@@ -14173,6 +14173,21 @@ the public paths are `/eco/eco/…`.
 Customer quotes (`app/api/endpoints/quotes.py`). There is no create endpoint: an ERP quote is created
 when an estimate is approved and handed off in Fabrication Quoting (`/fabrication-quotes`).
 
+Fabrication Quoting RFQ intake triage & auto-draft endpoints (`app/api/endpoints/fabrication_quote_intake.py`):
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| GET | `/fabrication-quotes/{quote_id}/intake-triage` | Deterministic L0–L3 RFQ triage, compliance/engineering gates (`cloud_ai_blocked` on ITAR/EAR/CUI), layer-filtered DXF & STEP geometry candidates, exception-first estimator review queue, and customer clarification RFI draft | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/auto-draft/preview` | Read-only preview of deterministic review-gated auto-draft `QuotePlan` and calculation | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/auto-draft` | Apply review-gated auto-draft onto a `draft` quote revision (optimistic concurrency via `expected_revision`, preserves human-reviewed items, writes audited `auto_draft` revision) | Yes (`purchasing:view`, `purchasing:create`) |
+
+Fabrication Quoting nesting auto-feed & independent validation endpoints (`app/api/endpoints/fabrication_quote_nesting.py`):
+
+| Method | Endpoint | Description | Auth Required |
+|--------|----------|-------------|---------------|
+| GET | `/fabrication-quotes/{quote_id}/nest-candidates` | Extract normalized true-shape outlines, interior holes, and recommended solver tier (`T0`/`T1`) from attached DXF (layer-filtered) and flat prismatic STEP files | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/nest-validate` | Independently verify any `T0` or `T1` nest layout against polygon containment, stock holes, edge margin, pairwise spacing / part-in-hole clearance, grain rotations, material/thickness match, and demand conservation | Yes (`purchasing:view`) |
+
 Fabrication Quoting commercial layer & load-aware due-date promising endpoints (`app/api/endpoints/fabrication_quote_commercial.py`):
 
 | Method | Endpoint | Description | Auth Required |
@@ -14265,7 +14280,10 @@ Fabrication Quoting commercial layer & load-aware due-date promising endpoints (
 >   `POST /quotes/{id}/generate-pdf` on a quote not yet issued, and the quote email path,
 >   `POST /document-deliveries/preview` and
 >   `POST /document-deliveries/{id}/send`. The send re-checks the gate, so a preview prepared before the
->   gate existed cannot reach SMTP.
+>   gate existed cannot reach SMTP. When `POST /quotes/{id}/send` or `PUT /quotes/{id}` transitions a
+>   quote into `sent` or `accepted`, its `STATUS_CHANGE` audit row also records a SHA-256
+>   `revision_evidence_snapshot` capturing every line's quoted revision, the linked part's current
+>   revision, and any `stale_lines` mismatch without blocking contractual older-revision quotes.
 > - **`generate-pdf` holds the gate until the quote is issued.** A `draft`, `pending`, `rejected` or
 >   `expired` quote is refused (the last two are reachable from `draft` without a send, so a PDF of one
 >   would be the first customer document). A `sent`, `accepted` or `converted` quote reprints the
@@ -17007,7 +17025,7 @@ service makes **no** external call and returns **409**. Write actions are RBAC-g
 | GET | `/analytics/cost-analysis` | Job cost analysis (estimated vs. actual) | Yes |
 | GET | `/analytics/flow` | Measured flow: lead times, queue times, Little's Law, PCE | Admin / Manager / Supervisor |
 | GET | `/analytics/wip-aging` | WIP aging snapshot (open WOs, days since release / in current op) | Admin / Manager / Supervisor |
-| GET | `/analytics/fpy` | First-pass yield / rolled throughput yield by part and work center | Admin / Manager / Supervisor / Quality |
+| GET | `/analytics/fpy` | First-pass yield / rolled throughput yield by part and work center, plus hidden-factory rework labor hours (`productive_labor_hours`, `rework_labor_hours`, `downtime_labor_hours`, `hidden_factory_rework_pct`, `excluded_backfill_import_hours`) and `scrap_reason_coded_pct` | Admin / Manager / Supervisor / Quality |
 | GET | `/analytics/scrap-pareto` | Scrap quantity/cost Pareto by reason code | Admin / Manager / Supervisor / Quality |
 | GET | `/analytics/adoption` | Digital-adoption + hidden-factory metrics | Admin / Manager / Supervisor |
 | GET | `/analytics/predict/delivery/{work_order_id}` | Predicted completion date + per-operation forecast for one work order | Admin / Manager / Supervisor |

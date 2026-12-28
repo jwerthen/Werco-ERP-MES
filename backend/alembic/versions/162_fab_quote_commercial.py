@@ -1,8 +1,8 @@
 """Create fabrication_quote_commercial table for persisted quantity/lead-time
 tiers, RFQ classification, win/loss disposition, and due-date promise snapshots.
 
-Revision ID: 161_fabrication_quote_commercial
-Revises: 160_auth_cache_generations
+Revision ID: 162_fab_quote_commercial
+Revises: 161_fab_quote_catalog
 Create Date: 2026-12-28
 """
 
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "161_fabrication_quote_commercial"
-down_revision = "160_auth_cache_generations"
+revision = "162_fab_quote_commercial"
+down_revision = "161_fab_quote_catalog"
 branch_labels = None
 depends_on = None
 

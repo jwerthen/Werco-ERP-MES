@@ -1,5 +1,5 @@
 import api from '../../services/api';
-import type { ActualObservation, CalculationResult, CommercialTerms, DueDatePromiseResult, ProcessProfile, ProcessProfileWrite, QuantityTier, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary, SaveCommercialTermsPayload } from './types';
+import type { ActualObservation, AutoDraftApplyResponse, CalculationResult, CommercialTerms, DueDatePromiseResult, IntakeTriageReport, NestCandidatesResponse, ProcessProfile, ProcessProfileWrite, QuantityTier, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary, SaveCommercialTermsPayload } from './types';
 
 const base = '/fabrication-quotes';
 export const fabricationQuoteApi = {
@@ -21,12 +21,17 @@ export const fabricationQuoteApi = {
   },
   download: (id: number, fileId: number) => api.request<Blob>({ method: 'GET', url: `${base}/${id}/files/${fileId}/content`, responseType: 'blob' }),
   nest: (data: unknown) => api.request<Record<string, unknown>>({ method: 'POST', url: `${base}/nest`, data }),
+  nestCandidates: (id: number) => api.request<NestCandidatesResponse>({ method: 'GET', url: `${base}/${id}/nest-candidates` }),
+  validateNest: (id: number, input: unknown, result: unknown) => api.request<Record<string, unknown>>({ method: 'POST', url: `${base}/${id}/nest-validate`, data: { input, result } }),
   saveNest: (id: number, expected_revision: number, input: unknown) => api.request<QuoteRecord>({ method: 'POST', url: `${base}/${id}/nests`, data: { expected_revision, input } }),
   revisions: (id: number) => api.request<{ items: RevisionSummary[] }>({ method: 'GET', url: `${base}/${id}/revisions` }),
   revision: (id: number, revision: number) => api.request<Record<string, unknown>>({ method: 'GET', url: `${base}/${id}/revisions/${revision}` }),
   export: (id: number) => api.request<Record<string, unknown>>({ method: 'GET', url: `${base}/${id}/export` }),
   actuals: (id: number) => api.request<{ items: Record<string, unknown>[] }>({ method: 'GET', url: `${base}/${id}/actuals` }),
   addActual: (id: number, observation: ActualObservation) => api.request<Record<string, unknown>>({ method: 'POST', url: `${base}/${id}/actuals`, data: observation }),
+  intakeTriage: (id: number) => api.request<IntakeTriageReport>({ method: 'GET', url: `${base}/${id}/intake-triage` }),
+  previewAutoDraft: (id: number, body: { default_quantity?: string; include_assumptions?: boolean; mode?: 'merge' | 'replace_unreviewed' }) => api.request<{ quote_id: number; revision: number; added_summary: AutoDraftApplyResponse['added_summary']; proposed_plan: QuotePlan; calculation: CalculationResult; triage: IntakeTriageReport }>({ method: 'POST', url: `${base}/${id}/auto-draft/preview`, data: body }),
+  applyAutoDraft: (id: number, body: { expected_revision: number; default_quantity?: string; include_assumptions?: boolean; mode?: 'merge' | 'replace_unreviewed' }) => api.request<AutoDraftApplyResponse>({ method: 'POST', url: `${base}/${id}/auto-draft`, data: body }),
   commercial: (id: number) => api.request<CommercialTerms>({ method: 'GET', url: `${base}/${id}/commercial` }),
   saveCommercial: (id: number, data: SaveCommercialTermsPayload) => api.request<CommercialTerms>({ method: 'PUT', url: `${base}/${id}/commercial`, data }),
   computeDueDatePromise: (id: number, data: { engineering_days?: number; material_procurement_days?: number; outside_service_days?: number; include_contingent_rfq?: boolean; buffer_factor?: number }) => api.request<DueDatePromiseResult>({ method: 'POST', url: `${base}/${id}/due-date-promise`, data }),
