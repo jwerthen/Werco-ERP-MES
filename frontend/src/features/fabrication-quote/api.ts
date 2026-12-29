@@ -1,5 +1,5 @@
 import api from '../../services/api';
-import type { ActualObservation, AutoDraftApplyResponse, CalculationResult, CommercialTerms, DueDatePromiseResult, IntakeTriageReport, NestCandidatesResponse, ProcessProfile, ProcessProfileWrite, QuantityTier, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RevisionSummary, SaveCommercialTermsPayload } from './types';
+import type { ActualObservation, AutoDraftApplyResponse, AutoPriceApplyResponse, AutoPricePreviewResponse, AutoPriceRequest, CalculationResult, CommercialTerms, DueDatePromiseResult, IntakeTriageReport, MaterialCatalogItem, NestCandidatesResponse, ProcessProfile, ProcessProfileWrite, QuantityTier, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RateBookRecord, RevisionSummary, SaveCommercialTermsPayload } from './types';
 
 const base = '/fabrication-quotes';
 export const fabricationQuoteApi = {
@@ -32,6 +32,14 @@ export const fabricationQuoteApi = {
   intakeTriage: (id: number) => api.request<IntakeTriageReport>({ method: 'GET', url: `${base}/${id}/intake-triage` }),
   previewAutoDraft: (id: number, body: { default_quantity?: string; include_assumptions?: boolean; mode?: 'merge' | 'replace_unreviewed' }) => api.request<{ quote_id: number; revision: number; added_summary: AutoDraftApplyResponse['added_summary']; proposed_plan: QuotePlan; calculation: CalculationResult; triage: IntakeTriageReport }>({ method: 'POST', url: `${base}/${id}/auto-draft/preview`, data: body }),
   applyAutoDraft: (id: number, body: { expected_revision: number; default_quantity?: string; include_assumptions?: boolean; mode?: 'merge' | 'replace_unreviewed' }) => api.request<AutoDraftApplyResponse>({ method: 'POST', url: `${base}/${id}/auto-draft`, data: body }),
+  previewAutoPrice: (id: number, body: AutoPriceRequest) => api.request<AutoPricePreviewResponse>({ method: 'POST', url: `${base}/${id}/auto-price/preview`, data: body }),
+  applyAutoPrice: (id: number, body: AutoPriceRequest & { expected_revision: number }) => api.request<AutoPriceApplyResponse>({ method: 'POST', url: `${base}/${id}/auto-price`, data: body }),
+  guardrailRateBookTemplate: () => api.request<RateBookRecord>({ method: 'GET', url: '/fabrication-quote-catalog/rate-books/industry-guardrail-template' }),
+  activeRateBook: () => api.request<RateBookRecord>({ method: 'GET', url: '/fabrication-quote-catalog/rate-books/active' }),
+  listRateBooks: () => api.request<{ items: RateBookRecord[]; total: number }>({ method: 'GET', url: '/fabrication-quote-catalog/rate-books', params: { per_page: 50 } }),
+  saveRateBook: (data: Record<string, unknown>) => api.request<RateBookRecord>({ method: 'POST', url: '/fabrication-quote-catalog/rate-books', data }),
+  listCatalogMaterials: () => api.request<{ items: MaterialCatalogItem[]; total: number }>({ method: 'GET', url: '/fabrication-quote-catalog/materials', params: { per_page: 200 } }),
+  saveCatalogMaterial: (data: Record<string, unknown>) => api.request<MaterialCatalogItem>({ method: 'POST', url: '/fabrication-quote-catalog/materials', data }),
   commercial: (id: number) => api.request<CommercialTerms>({ method: 'GET', url: `${base}/${id}/commercial` }),
   saveCommercial: (id: number, data: SaveCommercialTermsPayload) => api.request<CommercialTerms>({ method: 'PUT', url: `${base}/${id}/commercial`, data }),
   computeDueDatePromise: (id: number, data: { engineering_days?: number; material_procurement_days?: number; outside_service_days?: number; include_contingent_rfq?: boolean; buffer_factor?: number }) => api.request<DueDatePromiseResult>({ method: 'POST', url: `${base}/${id}/due-date-promise`, data }),

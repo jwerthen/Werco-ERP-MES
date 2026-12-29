@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Calculator,
   CheckCircle2,
   ClipboardCheck,
   Copy,
@@ -12,7 +13,14 @@ import {
 import { fabricationQuoteApi } from './api';
 import { Card, Empty, Section, SelectField, TextField, Toggle } from './components';
 import { readableError } from './model';
-import type { AutoDraftApplyResponse, IntakeTriageReport, QuoteWorkspaceTab } from './types';
+import type {
+  AutoDraftApplyResponse,
+  AutoPriceApplyResponse,
+  AutoPricePreviewResponse,
+  IntakeTriageReport,
+  MaterialFamily,
+  QuoteWorkspaceTab,
+} from './types';
 
 interface Props {
   quoteId: number;
@@ -21,6 +29,7 @@ interface Props {
   canApply: boolean;
   busy: boolean;
   onAutoDraftApplied: (response: AutoDraftApplyResponse) => void;
+  onAutoPriceApplied?: (response: AutoPriceApplyResponse) => void;
   onNavigateTab: (tab: QuoteWorkspaceTab) => void;
 }
 
@@ -40,6 +49,7 @@ const tabLabels: Record<QuoteWorkspaceTab, string> = {
   triage: 'Triage',
   review: 'Review',
   commercial: 'Commercial',
+  catalog: 'Rates & Catalog',
   history: 'History',
 };
 
@@ -50,15 +60,23 @@ export function IntakeTriagePanel({
   canApply,
   busy,
   onAutoDraftApplied,
+  onAutoPriceApplied,
   onNavigateTab,
 }: Props) {
   const [report, setReport] = useState<IntakeTriageReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [applying, setApplying] = useState(false);
+  const [pricingBusy, setPricingBusy] = useState(false);
+  const [pricePreview, setPricePreview] = useState<AutoPricePreviewResponse | null>(null);
   const [defaultQty, setDefaultQty] = useState('1');
   const [mode, setMode] = useState<'merge' | 'replace_unreviewed'>('merge');
   const [includeAssumptions, setIncludeAssumptions] = useState(true);
+  const [allowGuardrail, setAllowGuardrail] = useState(true);
+  const [runNesting, setRunNesting] = useState(true);
+  const [remnantCredit, setRemnantCredit] = useState(true);
+  const [materialOverride, setMaterialOverride] = useState<'' | MaterialFamily>('');
+  const [thicknessOverride, setThicknessOverride] = useState('');
   const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
@@ -116,6 +134,63 @@ export function IntakeTriagePanel({
       setError(readableError(e));
     } finally {
       setApplying(false);
+    }
+  };
+
+  const buildAutoPriceBody = () => ({
+    run_auto_draft: true,
+    default_quantity: defaultQty.trim(),
+    include_assumptions: includeAssumptions,
+    mode,
+    allow_guardrail_template: allowGuardrail,
+    run_nesting: runNesting,
+    solver_tier: 'auto' as const,
+    remnant_credit_enabled: remnantCredit,
+    material_family: materialOverride || null,
+    thickness_mm: thicknessOverride.trim() || null,
+  });
+
+  const previewAutoPrice = async () => {
+    if (pricingBusy || busy) return;
+    const qtyNum = Number(defaultQty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setError('Enter a positive default quantity before previewing auto-price.');
+      return;
+    }
+    setPricingBusy(true);
+    setError('');
+    try {
+      const resp = await fabricationQuoteApi.previewAutoPrice(quoteId, buildAutoPriceBody());
+      setPricePreview(resp);
+      setReport(resp.triage);
+    } catch (e) {
+      setError(readableError(e));
+    } finally {
+      setPricingBusy(false);
+    }
+  };
+
+  const applyAutoPrice = async () => {
+    if (!canApply || pricingBusy || busy) return;
+    const qtyNum = Number(defaultQty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setError('Enter a positive default quantity before applying auto-price.');
+      return;
+    }
+    setPricingBusy(true);
+    setError('');
+    try {
+      const resp = await fabricationQuoteApi.applyAutoPrice(quoteId, {
+        ...buildAutoPriceBody(),
+        expected_revision: revision,
+      });
+      setPricePreview(null);
+      setReport(resp.triage);
+      onAutoPriceApplied?.(resp);
+    } catch (e) {
+      setError(readableError(e));
+    } finally {
+      setPricingBusy(false);
     }
   };
 
@@ -253,6 +328,122 @@ export function IntakeTriagePanel({
                   <span className="fq-hint">Upload DXF, STEP, PDF, or CSV source files first.</span>
                 )}
               </div>
+            </Card>
+
+            <Card title="Auto-draft & price from sources (RateBook + MaterialCatalog + T1 Nest)">
+              <p className="fq-hint">
+                Runs deterministic CAD auto-drafting, applies your active RateBook (with log-linear laser speed
+                interpolation), matches stocked sheets, and runs T1 true-shape nesting in one step. Outputs stay
+                unreviewed (P50/P80 bands) until estimator sign-off.
+              </p>
+              <fieldset disabled={!editable || busy || pricingBusy}>
+                <div className="fq-grid fq-grid-3">
+                  <SelectField
+                    label="Material family override (optional)"
+                    value={materialOverride}
+                    onChange={val => setMaterialOverride(val as '' | MaterialFamily)}
+                    options={[
+                      { value: '', label: 'Auto-detect from CAD / PDF' },
+                      { value: 'aluminum', label: 'Aluminum' },
+                      { value: 'carbon_steel', label: 'Carbon Steel' },
+                      { value: 'stainless_steel', label: 'Stainless Steel' },
+                      { value: 'titanium', label: 'Titanium' },
+                      { value: 'copper_brass', label: 'Copper / Brass' },
+                    ]}
+                  />
+                  <TextField
+                    label="Thickness override mm (optional)"
+                    value={thicknessOverride}
+                    onChange={setThicknessOverride}
+                    placeholder="Auto-detect"
+                  />
+                  <Toggle
+                    label="Allow uncalibrated guardrail fallback if no RateBook is saved"
+                    checked={allowGuardrail}
+                    onChange={setAllowGuardrail}
+                  />
+                </div>
+                <div className="fq-grid fq-grid-2">
+                  <Toggle label="Run T1 true-shape sheet nesting automatically" checked={runNesting} onChange={setRunNesting} />
+                  <Toggle
+                    label="Compute informational guillotine remnant-drop credit"
+                    checked={remnantCredit}
+                    onChange={setRemnantCredit}
+                  />
+                </div>
+              </fieldset>
+              <div className="fq-actions">
+                <button
+                  type="button"
+                  className="fq-btn fq-btn-secondary"
+                  disabled={busy || pricingBusy}
+                  onClick={() => void previewAutoPrice()}
+                >
+                  <Calculator size={15} />
+                  {pricingBusy ? 'Pricing…' : 'Preview priced draft (P50 / P80)'}
+                </button>
+                <button
+                  type="button"
+                  className="fq-btn fq-btn-primary"
+                  disabled={!canApply || busy || pricingBusy}
+                  onClick={() => void applyAutoPrice()}
+                >
+                  <Sparkles size={15} />
+                  {pricingBusy ? 'Applying auto-price…' : 'Auto-draft & price from sources'}
+                </button>
+                <button
+                  type="button"
+                  className="fq-text-button"
+                  onClick={() => onNavigateTab('catalog')}
+                >
+                  Configure RateBook & MaterialCatalog
+                </button>
+              </div>
+              {pricePreview && (
+                <div className="fq-subcard" style={{ marginTop: 12 }} role="region" aria-label="Auto-price preview">
+                  <div className="fq-fact-grid">
+                    <div>
+                      <span>RateBook used</span>
+                      <strong>
+                        {pricePreview.pricing_summary.rate_book.name} (
+                        {pricePreview.pricing_summary.rate_book.calibration_status.replace(/_/g, ' ')})
+                      </strong>
+                    </div>
+                    <div>
+                      <span>P50 / P80 total cost</span>
+                      <strong>
+                        {pricePreview.calculation.partial_estimate?.p50_total_cost ?? '—'} →{' '}
+                        {pricePreview.calculation.partial_estimate?.p80_total_cost ?? '—'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>P50 / P80 selling price</span>
+                      <strong>
+                        {pricePreview.calculation.partial_estimate?.p50_selling_price ?? '—'} →{' '}
+                        {pricePreview.calculation.partial_estimate?.p80_selling_price ?? '—'}
+                      </strong>
+                    </div>
+                  </div>
+                  {pricePreview.pricing_summary.nest_summary && (
+                    <p className="fq-hint">
+                      Nest ({pricePreview.pricing_summary.nest_summary.solver_tier}):{' '}
+                      {pricePreview.pricing_summary.nest_summary.sheet_count} sheet(s),{' '}
+                      {pricePreview.pricing_summary.nest_summary.true_area_utilization_pct ?? '?'}% util, gross{' '}
+                      {pricePreview.pricing_summary.nest_summary.gross_cost} (remnant credit:{' '}
+                      {pricePreview.pricing_summary.nest_summary.remnant_credit}).
+                    </p>
+                  )}
+                  {pricePreview.pricing_summary.warnings.length > 0 && (
+                    <ul className="fq-findings">
+                      {pricePreview.pricing_summary.warnings.map((w, idx) => (
+                        <li key={idx}>
+                          <span>{w}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </Card>
           </>
         )}
