@@ -21351,3 +21351,14 @@ The resolver itself makes no calculation or write. Its only in-app consumer was 
 retired Material Nesting estimator, whose project18 saves and saved-run calculations were
 removed with every `/quote-nesting/*` route in `3e17456e` (2026-09-16); the route remains
 live as a read-only evidence resolver, and no current screen calls it.
+
+---
+
+## Active Scheduling Flow & Dispatch Control (`app/api/endpoints/scheduling_flow.py`)
+
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| GET | `/scheduling/workload-control` | Evaluate LUMS COR corrected aggregate workload across active work centers and recommend which DRAFT pre-shop pool work orders to release (norm OK or continuous starvation trigger) vs. hold in pool | Authenticated |
+| POST | `/scheduling/workload-control/release-recommended` | Release selected DRAFT pre-shop pool work orders through Werco's canonical `bulk_release_work_orders` pipeline (savepoint-isolated, audited, realtime broadcasts) | Supervisor / Manager / Admin |
+| GET | `/scheduling/dispatch-ranking` | Rank live queued operations per work center using ATC, COVERT, or EDD and simulate weighted tardiness reduction vs. current dispatch order | Authenticated |
+| POST | `/scheduling/dispatch-ranking/apply` | Apply computed ATC/COVERT/EDD `run_order` onto a work center under `acquire_dispatch_order_lock`, preserving work-order plan precedence and advisory-only posture | Supervisor / Manager / Admin |

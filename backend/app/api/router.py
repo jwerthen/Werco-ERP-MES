@@ -79,6 +79,7 @@ from app.api.endpoints import (
     runtime_metrics,
     scanner,
     scheduling,
+    scheduling_flow,
     scrap_reasons,
     search,
     setup,
@@ -171,6 +172,7 @@ api_router.include_router(labor_ai.router, prefix="/labor-ai", tags=["Labor AI"]
 api_router.include_router(purchasing.router, prefix="/purchasing", tags=["Purchasing"])
 api_router.include_router(material_price_history.router, prefix="/purchasing", tags=["Purchasing"])
 api_router.include_router(scheduling.router, prefix="/scheduling", tags=["Scheduling"])
+api_router.include_router(scheduling_flow.router, prefix="/scheduling", tags=["Scheduling"])
 api_router.include_router(documents.router, prefix="/documents", tags=["Documents"])
 api_router.include_router(reports.router, prefix="/reports", tags=["Reports"])
 api_router.include_router(shipping.router, prefix="/shipping", tags=["Shipping"])
