@@ -56,7 +56,7 @@ export function AiDrawingExtractCard({
     setError('');
     try {
       const resp = await fabricationQuoteApi.aiExtractDrawing(quoteId, fileId, {
-        max_pages: 5,
+        max_pages: 100,
         confidence_threshold: 0.8,
         escalate_reasoning: escalateOpus,
         confirm_non_export_controlled: confirmNonItar,
@@ -94,8 +94,9 @@ export function AiDrawingExtractCard({
         <div>
           <strong>AI blueprint extractor (bounded Claude PDF vision)</strong>
           <p className="fq-hint">
-            Guarded by company AI egress, ITAR/CUI customer registry, and live PDF text scan (up to 5 pages).
-            Ungrounded or low-confidence claims are automatically abstained; nothing is marked reviewed.
+            Guarded by company AI egress, ITAR/CUI customer registry, and live PDF text scan (analyzes all pages up to
+            100 pages / 20 MiB). Ungrounded or low-confidence claims are automatically abstained; nothing is marked
+            reviewed.
           </p>
         </div>
       </div>
