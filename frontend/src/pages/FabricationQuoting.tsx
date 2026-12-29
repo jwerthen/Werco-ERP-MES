@@ -19,7 +19,7 @@ import { NestingPanel } from '../features/fabrication-quote/NestingPanel';
 import { HistoryActualsPanel } from '../features/fabrication-quote/HistoryActualsPanel';
 import { calculationInputErrors, inputErrors, isEditable, mayApprove, readableError, snapshot, writeFromRecord } from '../features/fabrication-quote/model';
 import { currencies, emptyPlan, newId } from '../features/fabrication-quote/types';
-import type { AutoDraftApplyResponse, CalculationResult, QuoteFile, QuotePlan, QuoteRecord, QuoteSummary, QuoteWorkspaceTab, QuoteWrite } from '../features/fabrication-quote/types';
+import type { AiDrawingApplyResponse, AutoDraftApplyResponse, CalculationResult, QuoteFile, QuotePlan, QuoteRecord, QuoteSummary, QuoteWorkspaceTab, QuoteWrite } from '../features/fabrication-quote/types';
 import '../features/fabrication-quote/fabrication-quote.css';
 
 type Tab = QuoteWorkspaceTab;
@@ -152,6 +152,14 @@ function FabricationQuoteWorkspace() {
     );
     void refreshList();
   };
+  const handleAiExtractApplied = (response: AiDrawingApplyResponse) => {
+    applyRecord(response.quote);
+    const s = response.applied_summary;
+    setNotice(
+      `AI drawing findings saved as revision ${response.quote.revision}: +${s.parts_added} parts, +${s.operations_added} ops, +${s.hardware_added} hardware, +${s.assumptions_added} assumptions (${s.skipped_abstained_count} abstained). Review every item before approval.`
+    );
+    void refreshList();
+  };
   const approve = () => { if (!mayApprove(record, dirty, busy || conflict || !canWrite, result, current) || !record || !reviewNote.trim()) return; void run(async () => { applyRecord(await fabricationQuoteApi.approve(record.id, record.revision, reviewNote.trim())); setNotice('Approved this frozen quote revision.'); await refreshList(); }); };
   const revise = () => { if (!record || !canWrite) return; void run(async () => { applyRecord(await fabricationQuoteApi.revise(record.id, record.revision)); setNotice('Opened a new draft revision. The prior approval is retained in history.'); await refreshList(); }); };
   const handoff = () => { if (!record || !canWrite || dirty || record.status !== 'approved') return; void run(async () => { const value = await fabricationQuoteApi.handoff(record.id, record.revision); applyRecord(value); setNotice(`Created ERP draft quote ${value.erp_quote_id}.`); await refreshList(); }); };
@@ -190,7 +198,7 @@ function FabricationQuoteWorkspace() {
           {loading ? <Empty>Loading estimator workspace…</Empty> : <>
             <fieldset disabled={!editable || busy} hidden={!['assembly', 'processes', 'material', 'hardware'].includes(tab)}>{tab === 'assembly' && <AssemblyEditor plan={write.plan} onChange={updatePlan} />}{tab === 'processes' && <OperationsEditor plan={write.plan} onChange={updatePlan} />}{tab === 'material' && <MaterialsEditor plan={write.plan} onChange={updatePlan} />}{tab === 'hardware' && <HardwareEditor plan={write.plan} onChange={updatePlan} />}</fieldset>
             {tab === 'material' && <NestingPanel key={record?.id ?? 'new'} quoteId={record?.id} plan={write.plan} files={record?.files ?? []} onChange={updatePlan} onSave={saveNest} canSave={!!record && !dirty && !conflict} editable={editable} busy={busy} />}
-            {tab === 'sources' && <SourcesPanel quoteId={record?.id} files={record?.files ?? []} plan={write.plan} onChange={updatePlan} onUpload={upload} onDownload={download} uploadEnabled={!!record && !dirty && !conflict} editable={editable} busy={busy} />}
+            {tab === 'sources' && <SourcesPanel quoteId={record?.id} revision={record?.revision} hasCustomer={!!write.customer_id} files={record?.files ?? []} plan={write.plan} onChange={updatePlan} onUpload={upload} onDownload={download} onAiExtractApplied={handleAiExtractApplied} uploadEnabled={!!record && !dirty && !conflict} editable={editable} busy={busy} />}
             {tab === 'triage' && (record ? <IntakeTriagePanel quoteId={record.id} revision={record.revision} editable={editable} canApply={!!record && !dirty && !conflict && editable} busy={busy} onAutoDraftApplied={handleAutoDraftApplied} onNavigateTab={setTab} /> : <Empty>Save the quote and upload RFQ files to run L0–L3 intake triage and auto-drafting.</Empty>)}
             {tab === 'review' && <><ReviewPanel plan={write.plan} onChange={updatePlan} result={result} current={current} editable={editable && !busy} quoteId={record?.id} /><section className="fq-approval"><div className="fq-section-heading"><div><div className="fq-eyebrow">ESTIMATOR RELEASE</div><h2>{draft ? 'Approve this revision' : 'Approved package'}</h2></div><ShieldCheck size={25} /></div>{draft ? <><p>Confirm the entire package, operation plan, purchasing terms and commercial assumptions. Approval freezes this revision.</p><fieldset disabled={busy || !canWrite}><TextField label="Estimator release note" value={reviewNote} onChange={setReviewNote} placeholder="What was checked and approved?" /></fieldset><button type="button" className="fq-btn fq-btn-primary" disabled={!mayApprove(record, dirty, busy || conflict || !canWrite, result, current) || !reviewNote.trim()} onClick={approve}><ShieldCheck size={17} />Approve revision</button><p className="fq-hint">Save all changes, calculate current inputs, resolve blocking items and review every source first.</p></> : <><p>Approved {record?.approved_at ? new Date(record.approved_at).toLocaleString() : 'revision'}.</p><div className="fq-actions"><button type="button" className="fq-btn fq-btn-secondary" disabled={busy} onClick={exportPackage}><Download size={16} />Export manufacturing package</button>{record?.status === 'approved' && <button type="button" className="fq-btn fq-btn-primary" disabled={!canWrite || busy || dirty || !write.customer_id} onClick={handoff}>Create ERP draft quote<ArrowRight size={16} /></button>}</div>{record?.erp_quote_id && <p className="fq-hint"><Link className="text-fd-link underline" to={`/quotes?id=${record.erp_quote_id}`}>Review customer quote #{record.erp_quote_id}</Link></p>}{!write.customer_id && <p className="fq-hint">Assign a customer in a new draft revision before ERP handoff.</p>}</>}</section></>}
             {tab === 'commercial' && (record ? <CommercialPanel quoteId={record.id} plan={write.plan} canWrite={canWrite} busy={busy} /> : <Empty>Save the quote first to configure commercial terms, quantity tiers, and load-aware due-date promising.</Empty>)}

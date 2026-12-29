@@ -131,3 +131,11 @@ Shop qualification and operating setup:
 5. Review approved BOM/routing-to-production mappings before releasing work orders. The ERP handoff creates a customer quote package, not an automatically released engineering BOM or routing.
 
 The research and equipment baseline are in `/Users/jonwerthen/Desktop/New Quote Tool/`. The equipment list is context; it is not a source of tested speeds, labor rates, tooling inventory or accuracy claims.
+
+## Bounded AI PDF & Blueprint Extractor (PR F)
+
+`POST /api/v1/fabrication-quotes/{quote_id}/files/{file_id}/ai-extract` and `POST /api/v1/fabrication-quotes/{quote_id}/files/{file_id}/ai-extract/apply` provide explicit, human-triggered native-PDF blueprint extraction via Claude (`claude-sonnet-4-6` by default, optional `claude-opus-4-8` reasoning escalation, ephemeral prompt caching, capped to 5 pages / 15 MiB):
+
+- **Quadruple fail-closed export-control gate:** refuses with `403` (zero Anthropic egress) if `Company.allow_ai_egress` is off, if the quote's customer or title/filename matches an ITAR/export-controlled/CUI customer (including historical former names), or if package triage or a live native-text PDF scan detects ITAR/EAR/USML/ECCN/CUI/NOFORN/Distribution-Statement cues. Unassigned-customer drafts require explicit `confirm_non_export_controlled: true`.
+- **Multi-signal grounding & conformal abstention:** verifies 1-indexed page citations and verbatim evidence overlap against native PDF text, flags >10% thickness conflicts against attached STEP CAD geometry, and forces low-confidence (`< 0.80`) or ungrounded claims to `status="abstained"` (withheld from apply).
+- **HMAC-signed review-gated apply:** `apply` re-checks `Company.allow_ai_egress` (owner ruling 3), validates the HMAC token bound to `(company_id, user_id, quote_id, file_id, file_sha256)`, preserves every `evidence.reviewed == true` line, and writes every applied item with `evidence.reviewed = false` and `FieldProvenance(origin="ai_extracted", status="proposed", source_sha256=...)`.

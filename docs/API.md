@@ -14181,6 +14181,13 @@ Fabrication Quoting RFQ intake triage & auto-draft endpoints (`app/api/endpoints
 | POST | `/fabrication-quotes/{quote_id}/auto-draft/preview` | Read-only preview of deterministic review-gated auto-draft `QuotePlan` and calculation | Yes (`purchasing:view`) |
 | POST | `/fabrication-quotes/{quote_id}/auto-draft` | Apply review-gated auto-draft onto a `draft` quote revision (optimistic concurrency via `expected_revision`, preserves human-reviewed items, writes audited `auto_draft` revision) | Yes (`purchasing:view`, `purchasing:create`) |
 
+Fabrication Quoting bounded AI PDF & blueprint extraction endpoints (`app/api/endpoints/fabrication_quote_ai.py`):
+
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| POST | `/fabrication-quotes/{quote_id}/files/{file_id}/ai-extract` | Bounded native-PDF Claude vision extraction (`<= 5` pages, `claude-sonnet-4-6` default with optional `claude-opus-4-8` escalation) behind the quadruple fail-closed export-control gate, multi-signal grounding, CAD conflict check, and conformal abstention; returns HMAC-signed `extract_token` | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/files/{file_id}/ai-extract/apply` | Verify AI egress switch + HMAC `extract_token` + `expected_revision` and apply estimator-selected grounded sections onto a `draft` quote revision with `evidence.reviewed=false` and `FieldProvenance(origin="ai_extracted")` | Yes (`purchasing:view`, `purchasing:create`) |
+
 Fabrication Quoting nesting auto-feed & independent validation endpoints (`app/api/endpoints/fabrication_quote_nesting.py`):
 
 | Method | Endpoint | Description | Auth Required |
