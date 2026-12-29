@@ -34,6 +34,7 @@ import { Modal } from '../components/ui/Modal';
 import { Button, EmptyState, ErrorState, FormField, statusVariant, useToast } from '../components/ui';
 import type { StatusVariant } from '../components/ui';
 import WorkingCalendarEditor from '../components/scheduling/WorkingCalendarEditor';
+import WorkloadDispatchPanel from '../components/scheduling/WorkloadDispatchPanel';
 import type { SchedulingImpactRequest, SchedulingImpactResponse } from '../types/schedulingImpact';
 import { MiniStat, MiniStatStrip } from '../components/cockpit';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -185,6 +186,7 @@ export default function Scheduling() {
   const { can } = usePermissions();
   const { showToast } = useToast();
   const [calendarCenter, setCalendarCenter] = useState<WorkCenter | null>(null);
+  const [showFlowControl, setShowFlowControl] = useState(false);
   const [workCenters, setWorkCenters] = useState<WorkCenter[]>([]);
   const [jobs, setJobs] = useState<ScheduledJob[]>([]);
   const [capacityHeatmap, setCapacityHeatmap] = useState<CapacityHeatmapResponse | null>(null);
@@ -1041,6 +1043,14 @@ export default function Scheduling() {
         actions={
           <>
             <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowFlowControl(v => !v)}
+              title="LUMS COR Workload Control and ATC/COVERT priority dispatch ranking"
+            >
+              {showFlowControl ? 'Hide WLC & Dispatch' : 'WLC & Dispatch'}
+            </Button>
+            <Button
               onClick={handleAutoScheduleAll}
               disabled={!!impactRequest || !!bulkActionRunning || pendingJobIds.size > 0}
               size="sm"
@@ -1077,6 +1087,7 @@ export default function Scheduling() {
       />
 
       {calendarCenter && <WorkingCalendarEditor center={calendarCenter} onClose={() => setCalendarCenter(null)} onSaved={() => { setImpactStale(true); void loadData(); }} />}
+      {showFlowControl && <WorkloadDispatchPanel onClose={() => setShowFlowControl(false)} onChanged={() => { setImpactStale(true); void loadData(); }} />}
 
       {/* Load error */}
       {loadError && (
