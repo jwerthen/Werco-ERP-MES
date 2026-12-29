@@ -144,3 +144,13 @@ class SyncInventoryPricingRequest(StrictModel):
     effective_from: date | None = None
     import_missing_sheets: bool = True
     dry_run: bool = False
+
+
+class ApplyPrecisionFabStarterPack(StrictModel):
+    """Options for installing the Precision Aerospace & Sheet-Metal Fab starter pack."""
+
+    effective_from: date | None = None
+    install_rate_book: bool = True
+    install_materials: bool = True
+    overwrite_existing_skus: bool = False
+    calibration_status: Literal["uncalibrated_guardrail", "shop_reviewed"] = "uncalibrated_guardrail"

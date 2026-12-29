@@ -9,6 +9,8 @@ jest.mock('./api', () => ({
     activeRateBook: jest.fn(),
     listCatalogMaterials: jest.fn(),
     guardrailRateBookTemplate: jest.fn(),
+    precisionFabStarterPack: jest.fn(),
+    applyPrecisionFabStarterPack: jest.fn(),
     saveRateBook: jest.fn(),
     saveCatalogMaterial: jest.fn(),
     syncInventoryMaterialPricing: jest.fn(),
@@ -178,4 +180,37 @@ it('displays live ERP inventory pricing badges and syncs inventory prices into M
     )
   );
   expect(await screen.findByText(/updated 1 SKU\(s\), imported 1 stocked sheet\(s\)/i)).toBeInTheDocument();
+});
+
+it('previews and activates the one-click Precision Fab Starter Pack', async () => {
+  mocked.precisionFabStarterPack.mockResolvedValue({
+    preset_id: 'precision_fab_v1',
+    label: 'Precision Aerospace & Sheet-Metal Fab Starter Pack',
+    description: '7 WCs + 20 SKUs',
+    rate_book: starterTemplate,
+    materials: [{ sku_code: 'AL-6061-063-48X120' }],
+  });
+  mocked.applyPrecisionFabStarterPack.mockResolvedValue({
+    preset_id: 'precision_fab_v1',
+    effective_from: '2026-12-29',
+    rate_book: { ...starterTemplate, id: 9, key: '33333333-3333-3333-3333-333333333333', revision: 1, effective_from: '2026-12-29' },
+    created_material_count: 20,
+    skipped_existing_sku_count: 0,
+    skipped_existing_skus: [],
+    created_materials: [savedMaterial],
+  });
+  mocked.listCatalogMaterials
+    .mockResolvedValueOnce({ items: [], total: 0 })
+    .mockResolvedValueOnce({ items: [savedMaterial], total: 1 });
+
+  render(<CatalogSetupPanel canWrite={true} busy={false} />);
+
+  const packBtn = await screen.findByRole('button', { name: /Precision Fab Starter Pack/i });
+  await waitFor(() => expect(packBtn).not.toBeDisabled());
+  fireEvent.click(packBtn);
+  const activateBtn = await screen.findByRole('button', { name: /Activate Precision Fab RateBook/i });
+  fireEvent.click(activateBtn);
+
+  await waitFor(() => expect(mocked.applyPrecisionFabStarterPack).toHaveBeenCalledTimes(1));
+  expect(await screen.findByRole('status')).toHaveTextContent(/20 sheet SKU\(s\) installed/i);
 });

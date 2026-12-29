@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, CheckCircle2, Layers, PackageCheck, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
+import { BookOpen, CheckCircle2, Layers, PackageCheck, Plus, RefreshCw, ShieldAlert, Sparkles } from 'lucide-react';
 import { fabricationQuoteApi } from './api';
 import { Card, Empty, Section, SelectField, TextField, Toggle } from './components';
 import { readableError } from './model';
@@ -114,6 +114,17 @@ export function CatalogSetupPanel({ canWrite, busy }: Props) {
   const [rbDraft, setRbDraft] = useState<RateBookRecord | null>(null);
   const [rbEffectiveFrom, setRbEffectiveFrom] = useState(todayIso);
 
+  // Precision Fab Starter Pack preview
+  const [starterPack, setStarterPack] = useState<{
+    preset_id: string;
+    label: string;
+    description: string;
+    rate_book: RateBookRecord;
+    materials: Record<string, unknown>[];
+  } | null>(null);
+  const [packInstallRateBook, setPackInstallRateBook] = useState(true);
+  const [packInstallMaterials, setPackInstallMaterials] = useState(true);
+
   // New Material SKU form
   const [skuCode, setSkuCode] = useState('');
   const [matFamily, setMatFamily] = useState<MaterialFamily>('aluminum');
@@ -191,6 +202,52 @@ export function CatalogSetupPanel({ canWrite, busy }: Props) {
       setNotice('Loaded starter industry guardrail template. Adjust hourly rates and save to activate.');
     } catch (e) {
       setError(readableError(e));
+    }
+  };
+
+  const openPrecisionFabPack = async () => {
+    setError('');
+    setNotice('');
+    try {
+      const pack = await fabricationQuoteApi.precisionFabStarterPack();
+      setStarterPack(pack);
+    } catch (e) {
+      setError(readableError(e));
+    }
+  };
+
+  const applyPrecisionFabPack = async () => {
+    if (!canWrite || saving || busy) return;
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await fabricationQuoteApi.applyPrecisionFabStarterPack({
+        effective_from: todayIso(),
+        install_rate_book: packInstallRateBook,
+        install_materials: packInstallMaterials,
+        overwrite_existing_skus: false,
+        calibration_status: 'uncalibrated_guardrail',
+      });
+      if (res.rate_book) setActiveBook(res.rate_book);
+      if (res.created_materials.length > 0) {
+        const refreshed = await fabricationQuoteApi.listCatalogMaterials();
+        setMaterials(refreshed.items);
+      }
+      setStarterPack(null);
+      const parts: string[] = [];
+      if (res.rate_book) parts.push(`RateBook "${res.rate_book.name}" (rev ${res.rate_book.revision})`);
+      if (packInstallMaterials) {
+        parts.push(
+          `${res.created_material_count} sheet SKU(s) installed` +
+            (res.skipped_existing_sku_count > 0 ? `, ${res.skipped_existing_sku_count} existing preserved` : '')
+        );
+      }
+      setNotice(`Activated Precision Fab Starter Pack: ${parts.join(' · ')}.`);
+    } catch (e) {
+      setError(readableError(e));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -299,15 +356,28 @@ export function CatalogSetupPanel({ canWrite, busy }: Props) {
         title="Shop RateBook & MaterialCatalog"
         description="Effective-dated, append-only cost pools and stocked sheet pricing used by one-click auto-pricing."
         action={
-          <button
-            type="button"
-            className="fq-btn fq-btn-secondary"
-            disabled={loading || saving || busy}
-            onClick={() => void load()}
-          >
-            <RefreshCw size={14} />
-            Refresh catalog
-          </button>
+          <div className="fq-actions">
+            {canWrite && (
+              <button
+                type="button"
+                className="fq-btn fq-btn-primary"
+                disabled={loading || saving || busy}
+                onClick={() => void openPrecisionFabPack()}
+              >
+                <Sparkles size={14} />
+                Precision Fab Starter Pack (7 WCs + 20 SKUs)
+              </button>
+            )}
+            <button
+              type="button"
+              className="fq-btn fq-btn-secondary"
+              disabled={loading || saving || busy}
+              onClick={() => void load()}
+            >
+              <RefreshCw size={14} />
+              Refresh catalog
+            </button>
+          </div>
         }
       >
         {error && (
@@ -320,6 +390,66 @@ export function CatalogSetupPanel({ canWrite, busy }: Props) {
             <CheckCircle2 size={16} />
             {notice}
           </div>
+        )}
+
+        {starterPack && (
+          <Card title={starterPack.label}>
+            <p className="fq-hint">{starterPack.description}</p>
+            <div className="fq-grid fq-grid-2" style={{ marginTop: 10, marginBottom: 10 }}>
+              <Toggle
+                label={`Install Precision Fab RateBook (${starterPack.rate_book.rates.work_centers.length} work centers, ${starterPack.rate_book.rates.laser_speeds?.length || 0} laser speed anchors)`}
+                checked={packInstallRateBook}
+                onChange={setPackInstallRateBook}
+              />
+              <Toggle
+                label={`Install ${starterPack.materials.length} Stocked & Aerospace Sheet SKUs (preserves existing SKUs)`}
+                checked={packInstallMaterials}
+                onChange={setPackInstallMaterials}
+              />
+            </div>
+            <div className="fq-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Work center</th>
+                    <th>Process</th>
+                    <th>Labor / hr</th>
+                    <th>Machine / hr</th>
+                    <th>Setup / hr</th>
+                    <th>Util %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {starterPack.rate_book.rates.work_centers.map(wc => (
+                    <tr key={wc.work_center_code}>
+                      <td>
+                        <strong>{wc.work_center_code}</strong>
+                      </td>
+                      <td>{wc.process}</td>
+                      <td>USD {wc.labor_rate_per_hour}</td>
+                      <td>USD {wc.machine_rate_per_hour}</td>
+                      <td>USD {wc.setup_rate_per_hour || '—'}</td>
+                      <td>{wc.practical_utilization_pct || '60'}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="fq-actions" style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                className="fq-btn fq-btn-primary"
+                disabled={saving || busy || (!packInstallRateBook && !packInstallMaterials)}
+                onClick={() => void applyPrecisionFabPack()}
+              >
+                <Sparkles size={14} />
+                {saving ? 'Activating…' : 'Activate Precision Fab RateBook & 20-SKU Catalog'}
+              </button>
+              <button type="button" className="fq-btn fq-btn-secondary" onClick={() => setStarterPack(null)}>
+                Cancel
+              </button>
+            </div>
+          </Card>
         )}
 
         <Card title="Active shop RateBook">

@@ -11,6 +11,7 @@ from app.api.endpoints.fabrication_quotes import mutate, read_user, write_user
 from app.db.database import get_db
 from app.models.user import User
 from app.schemas.fabrication_quote_catalog import (
+    ApplyPrecisionFabStarterPack,
     SaveFabricationMaterialCatalogItem,
     SaveFabricationRateBook,
     SyncInventoryPricingRequest,
@@ -24,6 +25,23 @@ router = APIRouter()
 def get_industry_guardrail_template(user: User = Depends(read_user)):
     """Read-only starter template explicitly tagged uncalibrated_guardrail (never auto-saved)."""
     return catalog_service.industry_guardrail_rate_book_template()
+
+
+@router.get("/presets/precision-fab")
+def get_precision_fab_starter_pack(user: User = Depends(read_user)):
+    """Read-only precision aerospace/sheet-metal fab RateBook + 20-SKU MaterialCatalog starter pack."""
+    return catalog_service.precision_fab_starter_pack_template()
+
+
+@router.post("/presets/precision-fab/apply")
+def apply_precision_fab_starter_pack(
+    value: ApplyPrecisionFabStarterPack,
+    db: Session = Depends(get_db),
+    user: User = Depends(write_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Atomically install the Precision Fab RateBook and/or 20-SKU sheet MaterialCatalog with full audit trail."""
+    return mutate(db, catalog_service.apply_precision_fab_starter_pack, company_id, user, value)
 
 
 @router.get("/rate-books/active")
