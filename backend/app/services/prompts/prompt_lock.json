@@ -56,6 +56,15 @@
         }
       }
     ],
+    "fabrication_quote_drawing_extract": [
+      {
+        "version": "1.0.0",
+        "sha256": "89ebaeb714235d13484197eec3e087045b999089c6a7c61d1c42be6993d44bf3",
+        "variants": {
+          "native_pdf": "deef93d515a90727bacc229f0480442669c613c36c7d240b338b788bc4f2ba71"
+        }
+      }
+    ],
     "hank_document_intake": [
       {
         "version": "1.2.1",

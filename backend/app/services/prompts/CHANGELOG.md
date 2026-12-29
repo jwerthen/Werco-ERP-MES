@@ -1,5 +1,20 @@
 # Prompt Registry Changelog
 
+## 2026-12-29 — Bounded AI PDF & blueprint extractor for Fabrication Quoting (PR F)
+
+- `fabrication_quote_drawing_extract` 1.0.0 — new prompt (`prompts/fabrication_quote_drawing.py`).
+  Explicit estimator-triggered extraction on attached blueprint PDFs behind the quadruple fail-closed
+  export-control gate (`Company.allow_ai_egress`, controlled customer & former-name check, L3 package
+  & live native-text ITAR/EAR/CUI scan, and unassigned-customer attestation). The model receives a
+  bounded native PDF `document` block (<= 5 pages) and answers through a forced tool call
+  (`record_drawing_quote_extraction`) returning grounded title-block, material, forming, weld,
+  hardware, outside-process, GD&T, and compliance findings with 1-indexed page citations and
+  verbatim snippets; server-side grounding, CAD cross-checking, and conformal abstention enforce
+  `status="abstained"` on ungrounded/low-confidence claims. Request layout: cached system block +
+  one stable tool, `tool_choice` forcing that tool. Routed explicitly in `llm_model_router` to
+  DEFAULT tier (Sonnet) with optional REASONING tier (Opus) escalation; telemetry feature
+  `fabrication_quote_drawing_extract`.
+
 ## 2026-12-11 — AI fallback read of a nest PDF's parts table (PR 6d)
 
 - `laser_nest_parts_ai_read` 1.0.0 — new prompt (`prompts/laser_nest_parts.py`). Used only when the

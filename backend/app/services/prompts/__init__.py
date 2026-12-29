@@ -31,6 +31,7 @@ from app.services.prompts.extraction import (
     PO_EXTRACTION_PROMPT,
     PO_EXTRACTION_SCHEMA,
 )
+from app.services.prompts.fabrication_quote_drawing import FABRICATION_QUOTE_DRAWING_EXTRACT_PROMPT
 from app.services.prompts.hank_intake import HANK_INTAKE_PROMPT
 from app.services.prompts.laser_nest import (
     LASER_NEST_EXTRACTION_PROMPT,
@@ -58,6 +59,7 @@ PROMPT_REGISTRY: Dict[str, Prompt] = {
         COPILOT_CHAT_PROMPT,
         NL_SEARCH_INTENT_PROMPT,
         HANK_INTAKE_PROMPT,
+        FABRICATION_QUOTE_DRAWING_EXTRACT_PROMPT,
     )
 }
 
@@ -81,4 +83,5 @@ __all__ = [
     "COPILOT_CHAT_PROMPT",
     "NL_SEARCH_INTENT_PROMPT",
     "HANK_INTAKE_PROMPT",
+    "FABRICATION_QUOTE_DRAWING_EXTRACT_PROMPT",
 ]
