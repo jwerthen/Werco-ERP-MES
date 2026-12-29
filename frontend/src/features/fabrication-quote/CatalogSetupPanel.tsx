@@ -1,15 +1,30 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, CheckCircle2, Layers, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
+import { BookOpen, CheckCircle2, Layers, PackageCheck, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
 import { fabricationQuoteApi } from './api';
 import { Card, Empty, Section, SelectField, TextField, Toggle } from './components';
 import { readableError } from './model';
 import type {
+  InventoryPricingSummary,
   MaterialCatalogItem,
   MaterialFamily,
+  MaterialPricingSource,
   RateBookCalibrationStatus,
   RateBookRecord,
   WorkCenterRateEntry,
 } from './types';
+
+function pricingSourceLabel(source?: MaterialPricingSource): string {
+  switch (source) {
+    case 'inventory_on_hand':
+      return 'Inventory · On-Hand';
+    case 'inventory_latest_po':
+      return 'Inventory · Latest PO';
+    case 'inventory_standard_cost':
+      return 'Inventory · Std Cost';
+    default:
+      return 'Catalog';
+  }
+}
 
 interface Props {
   canWrite: boolean;
@@ -87,6 +102,9 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 export function CatalogSetupPanel({ canWrite, busy }: Props) {
   const [activeBook, setActiveBook] = useState<RateBookRecord | null>(null);
   const [materials, setMaterials] = useState<MaterialCatalogItem[]>([]);
+  const [invSummary, setInvSummary] = useState<InventoryPricingSummary | null>(null);
+  const [useInventoryPricing, setUseInventoryPricing] = useState(true);
+  const [syncingInv, setSyncingInv] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -119,7 +137,7 @@ export function CatalogSetupPanel({ canWrite, busy }: Props) {
     try {
       const [rbRes, matRes] = await Promise.allSettled([
         fabricationQuoteApi.activeRateBook(),
-        fabricationQuoteApi.listCatalogMaterials(),
+        fabricationQuoteApi.listCatalogMaterials({ use_inventory_pricing: useInventoryPricing }),
       ]);
       if (rbRes.status === 'fulfilled') {
         setActiveBook(rbRes.value);
@@ -128,17 +146,40 @@ export function CatalogSetupPanel({ canWrite, busy }: Props) {
       }
       if (matRes.status === 'fulfilled') {
         setMaterials(matRes.value.items);
+        setInvSummary(matRes.value.inventory_pricing_summary ?? null);
       } else {
         setError(readableError(matRes.reason));
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [useInventoryPricing]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const syncInventoryPrices = async () => {
+    if (!canWrite || syncingInv || saving || busy) return;
+    setSyncingInv(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await fabricationQuoteApi.syncInventoryMaterialPricing({
+        effective_from: todayIso(),
+        import_missing_sheets: true,
+        dry_run: false,
+      });
+      await load();
+      setNotice(
+        `Synced inventory pricing into MaterialCatalog: updated ${res.updated_count} SKU(s), imported ${res.imported_count} stocked sheet(s), ${res.unchanged_count} already matched.`
+      );
+    } catch (e) {
+      setError(readableError(e));
+    } finally {
+      setSyncingInv(false);
+    }
+  };
 
   const loadStarterTemplate = async () => {
     setError('');
@@ -457,8 +498,51 @@ export function CatalogSetupPanel({ canWrite, busy }: Props) {
 
       <Section
         title="Stocked sheet MaterialCatalog"
-        description="Effective-dated sheet SKUs matched automatically during auto-pricing and T1 true-shape nesting."
+        description="Effective-dated sheet SKUs automatically enriched with live company-owned ERP inventory pricing (on-hand weighted avg → latest committed PO → standard cost) when available."
+        action={
+          canWrite ? (
+            <button
+              type="button"
+              className="fq-btn fq-btn-secondary"
+              disabled={loading || saving || syncingInv || busy}
+              onClick={() => void syncInventoryPrices()}
+            >
+              <PackageCheck size={14} />
+              {syncingInv ? 'Syncing inventory…' : 'Sync & import from inventory'}
+            </button>
+          ) : undefined
+        }
       >
+        <div className="fq-subcard" style={{ marginBottom: 12 }}>
+          <div className="fq-grid fq-grid-2">
+            <Toggle
+              label="Use live ERP inventory pricing when available (on-hand avg → latest PO → std cost)"
+              checked={useInventoryPricing}
+              onChange={setUseInventoryPricing}
+            />
+            <div className="fq-hint" style={{ alignSelf: 'center' }}>
+              {invSummary && invSummary.enabled ? (
+                <>
+                  <strong>
+                    {invSummary.matched_count} of {invSummary.total_catalog_items}
+                  </strong>{' '}
+                  catalog SKU(s) priced from live inventory ({invSummary.on_hand_count} on-hand ·{' '}
+                  {invSummary.latest_po_count} latest PO · {invSummary.standard_cost_count} std cost).
+                  {invSummary.unimported_inventory_sheet_count > 0 && (
+                    <>
+                      {' '}
+                      <strong>{invSummary.unimported_inventory_sheet_count}</strong> additional stocked sheet(s) in
+                      inventory ready to import.
+                    </>
+                  )}
+                </>
+              ) : (
+                'Showing saved catalog snapshot prices only. Enable live inventory pricing to overlay company-owned stock costs.'
+              )}
+            </div>
+          </div>
+        </div>
+
         {canWrite && (
           <Card title="Add stocked sheet SKU">
             <div className="fq-actions" style={{ marginBottom: 10 }}>
@@ -542,29 +626,60 @@ export function CatalogSetupPanel({ canWrite, busy }: Props) {
                   <th>Thickness</th>
                   <th>Sheet size (mm)</th>
                   <th>Effective cost</th>
+                  <th>Pricing source</th>
                   <th>Stocked</th>
                 </tr>
               </thead>
               <tbody>
-                {materials.map(m => (
-                  <tr key={`${m.key}-${m.revision}`}>
-                    <td>
-                      <strong>{m.sku_code}</strong>
-                      <div className="fq-hint">rev {m.revision}</div>
-                    </td>
-                    <td>
-                      {m.material_family.replace('_', ' ')} · {m.alloy}
-                    </td>
-                    <td>
-                      {m.nominal_thickness_mm} mm{m.gauge_label ? ` (${m.gauge_label})` : ''}
-                    </td>
-                    <td>{m.sheet_width_mm && m.sheet_height_mm ? `${m.sheet_width_mm} × ${m.sheet_height_mm}` : '—'}</td>
-                    <td>
-                      {m.currency} {m.effective_unit_cost} / {m.price_unit}
-                    </td>
-                    <td>{m.is_stocked ? 'Yes' : 'Special order'}</td>
-                  </tr>
-                ))}
+                {materials.map(m => {
+                  const inv = m.inventory_pricing;
+                  const fromInv = Boolean(inv?.matched && m.pricing_source && m.pricing_source !== 'catalog');
+                  const differs =
+                    fromInv &&
+                    (m.catalog_effective_unit_cost !== m.effective_unit_cost ||
+                      m.catalog_price_unit !== m.price_unit);
+                  return (
+                    <tr key={`${m.key}-${m.revision}`}>
+                      <td>
+                        <strong>{m.sku_code}</strong>
+                        <div className="fq-hint">rev {m.revision}</div>
+                      </td>
+                      <td>
+                        {m.material_family.replace('_', ' ')} · {m.alloy}
+                      </td>
+                      <td>
+                        {m.nominal_thickness_mm} mm{m.gauge_label ? ` (${m.gauge_label})` : ''}
+                      </td>
+                      <td>
+                        {m.sheet_width_mm && m.sheet_height_mm ? `${m.sheet_width_mm} × ${m.sheet_height_mm}` : '—'}
+                      </td>
+                      <td>
+                        <strong>
+                          {m.currency} {m.effective_unit_cost} / {m.price_unit}
+                        </strong>
+                        {differs && m.catalog_effective_unit_cost && (
+                          <div className="fq-hint">
+                            Catalog fallback: {m.currency} {m.catalog_effective_unit_cost} /{' '}
+                            {m.catalog_price_unit || m.price_unit}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <span className={`fq-pill ${fromInv ? 'fq-pill-green' : ''}`}>
+                          {pricingSourceLabel(m.pricing_source)}
+                        </span>
+                        {fromInv && inv && (
+                          <div className="fq-hint">
+                            {inv.part_number}
+                            {inv.on_hand_qty && inv.on_hand_qty !== '0' ? ` · ${inv.on_hand_qty} on hand` : ''}
+                            {inv.po_number ? ` · ${inv.po_number}` : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td>{m.is_stocked ? 'Yes' : 'Special order'}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

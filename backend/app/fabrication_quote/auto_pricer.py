@@ -573,6 +573,24 @@ def _find_work_center(work_centers: list[dict[str, Any]], process: str) -> dict[
     return None
 
 
+def _inventory_pricing_note(material_item: dict[str, Any] | None) -> str:
+    if not material_item:
+        return ""
+    inv = material_item.get("inventory_pricing")
+    if not isinstance(inv, dict) or not inv.get("matched"):
+        return ""
+    src_labels = {
+        "inventory_on_hand": "company-owned on-hand inventory avg",
+        "inventory_latest_po": "latest committed PO price",
+        "inventory_standard_cost": "ERP inventory standard cost",
+    }
+    src = src_labels.get(str(inv.get("price_source") or ""), "ERP inventory")
+    pnum = inv.get("part_number") or "inventory"
+    oh = inv.get("on_hand_qty")
+    stock_suffix = f" ({oh} on hand)" if oh and str(oh) != "0" else ""
+    return f" Priced from live ERP inventory {pnum} via {src}{stock_suffix}."
+
+
 def _provenance_for_rate_book(rate_book: dict[str, Any]) -> FieldProvenance:
     cal = str(rate_book.get("calibration_status") or "uncalibrated_guardrail")
     origin: Literal["catalog_rate", "uncalibrated_guardrail"] = (
@@ -909,6 +927,7 @@ def apply_rate_book_and_materials(
                 material_catalog_key=material_item.get("key") if material_item else None,
                 material_catalog_revision=material_item.get("revision") if material_item else None,
             )
+            inv_note = _inventory_pricing_note(material_item)
             materials.append(
                 MaterialLine(
                     id=mat_id,
@@ -928,7 +947,7 @@ def apply_rate_book_and_materials(
                         status="measured",
                         note=(
                             f"Auto-priced from verified {nest_result.get('solver_tier', 'T1')} nest on {sku}: "
-                            f"{sheets_used} whole sheet(s) at {_dec_str(nest_cost)} {base_plan.currency}.{credit_note}"
+                            f"{sheets_used} whole sheet(s) at {_dec_str(nest_cost)} {base_plan.currency}.{inv_note}{credit_note}"
                         ),
                         provenance=mat_prov,
                     ),
@@ -976,6 +995,7 @@ def apply_rate_book_and_materials(
                     continue
                 # Conservative 1.25x blank/kerf/skeleton allowance when not explicitly nested
                 consumed_m2 = _q(part_area_m2 * Decimal("1.25"), "0.0001")
+                inv_note = _inventory_pricing_note(material_item)
                 materials.append(
                     MaterialLine(
                         id=mat_id,
@@ -992,7 +1012,7 @@ def apply_rate_book_and_materials(
                             status="assumption",
                             note=(
                                 f"Unnested bounding-box area x1.25 allowance at {_dec_str(price_per_m2)} "
-                                f"{base_plan.currency}/m2. Run a verified sheet nest to lock whole-sheet cost."
+                                f"{base_plan.currency}/m2.{inv_note} Run a verified sheet nest to lock whole-sheet cost."
                             ),
                             provenance=mat_prov,
                         ),
@@ -1033,6 +1053,8 @@ def apply_rate_book_and_materials(
                 "sheet_height_mm": material_item.get("sheet_height_mm"),
                 "computed_sheet_price": _dec_str(sheet_price_from_catalog_item(material_item) or Decimal("0")),
                 "currency": material_item.get("currency"),
+                "pricing_source": material_item.get("pricing_source", "catalog"),
+                "inventory_pricing": material_item.get("inventory_pricing"),
             }
             if material_item
             else None

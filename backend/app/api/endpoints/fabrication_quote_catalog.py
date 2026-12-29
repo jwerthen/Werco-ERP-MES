@@ -10,7 +10,11 @@ from app.api.deps import get_current_company_id
 from app.api.endpoints.fabrication_quotes import mutate, read_user, write_user
 from app.db.database import get_db
 from app.models.user import User
-from app.schemas.fabrication_quote_catalog import SaveFabricationMaterialCatalogItem, SaveFabricationRateBook
+from app.schemas.fabrication_quote_catalog import (
+    SaveFabricationMaterialCatalogItem,
+    SaveFabricationRateBook,
+    SyncInventoryPricingRequest,
+)
 from app.services import fabrication_quote_catalog_service as catalog_service
 
 router = APIRouter()
@@ -72,6 +76,7 @@ def list_quote_catalog_materials(
     alloy: str | None = Query(default=None, max_length=64),
     stocked_only: bool = Query(default=False),
     as_of: date | None = Query(default=None),
+    use_inventory_pricing: bool = Query(default=True),
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=100, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -85,9 +90,24 @@ def list_quote_catalog_materials(
         alloy=alloy,
         stocked_only=stocked_only,
         as_of=as_of,
+        use_inventory_pricing=use_inventory_pricing,
         page=page,
         per_page=per_page,
     )
+
+
+@router.post("/materials/sync-inventory-pricing")
+def sync_quote_catalog_inventory_pricing(
+    value: SyncInventoryPricingRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(write_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Snapshot live ERP inventory material prices into MaterialCatalog revisions and optionally
+    import stocked sheet/plate Parts not yet in the quoting catalog."""
+    if value.dry_run:
+        return catalog_service.sync_inventory_pricing(db, company_id, user, value)
+    return mutate(db, catalog_service.sync_inventory_pricing, company_id, user, value)
 
 
 @router.get("/materials/{key}/revisions")
