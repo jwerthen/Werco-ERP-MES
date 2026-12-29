@@ -14181,6 +14181,13 @@ Fabrication Quoting RFQ intake triage & auto-draft endpoints (`app/api/endpoints
 | POST | `/fabrication-quotes/{quote_id}/auto-draft/preview` | Read-only preview of deterministic review-gated auto-draft `QuotePlan` and calculation | Yes (`purchasing:view`) |
 | POST | `/fabrication-quotes/{quote_id}/auto-draft` | Apply review-gated auto-draft onto a `draft` quote revision (optimistic concurrency via `expected_revision`, preserves human-reviewed items, writes audited `auto_draft` revision) | Yes (`purchasing:view`, `purchasing:create`) |
 
+Fabrication Quoting end-to-end auto-price wiring endpoints (`app/api/endpoints/fabrication_quote_autoprice.py`):
+
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| POST | `/fabrication-quotes/{quote_id}/auto-price/preview` | Preview end-to-end priced draft (auto-draft + active `FabricationRateBook` with log-linear laser speed interpolation + `FabricationMaterialCatalog` sheet match + isolated T0/T1 true-shape nesting) with P50/P80 bands and provenance | Yes (`purchasing:view`) |
+| POST | `/fabrication-quotes/{quote_id}/auto-price` | Apply end-to-end auto-pricing onto a `draft` quote revision, atomically persisting verified nest evidence (`nest:<file_id>`), preserving human-reviewed items, and recording an audited `auto_price` revision | Yes (`purchasing:view`, `purchasing:create`) |
+
 Fabrication Quoting bounded AI PDF & blueprint extraction endpoints (`app/api/endpoints/fabrication_quote_ai.py`):
 
 | Method | Path | Description | Auth |
