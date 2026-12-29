@@ -11,6 +11,8 @@ Sibling router mounted under /api/v1/fabrication-quotes:
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,11 +23,14 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_company_id, get_current_user
 from app.db.database import atomic_transaction, get_db
+from app.fabrication_quote.ai_completer import complete_quote_plan_with_ai
 from app.fabrication_quote.intake_triage import evaluate_intake_triage
 from app.fabrication_quote.schemas import QuotePlan, StrictModel
 from app.models.fabrication_quote import FabricationQuoteFile
+from app.models.part import Part, PartType
 from app.models.user import User
 from app.services import fabrication_quote_ai_extractor as extractor
+from app.services import fabrication_quote_catalog_service as catalog_service
 from app.services import fabrication_quote_service as service
 from app.services import llm_client
 from app.services.audit_service import AuditWriteError
@@ -45,6 +50,43 @@ class ApplyAiDrawingExtractRequest(StrictModel):
     extract_token: str = Field(min_length=16, max_length=extractor.TOKEN_MAX_CHARS)
     sections: Optional[list[extractor.ApplySection]] = None
     target_part_id: Optional[str] = Field(default=None, max_length=120)
+    auto_complete: bool = False
+    accept_reviewed: bool = False
+
+
+class AiCompleteQuoteRequest(StrictModel):
+    expected_revision: int = Field(ge=1)
+    fill_missing_inputs: bool = True
+    accept_reviewed: bool = True
+    as_of: Optional[date] = None
+
+
+def _resolve_rate_book_with_fallback(db: Session, company_id: int, as_of: date) -> dict:
+    try:
+        return catalog_service.resolve_active_rate_book(db, company_id, as_of=as_of)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return catalog_service.industry_guardrail_rate_book_template()
+
+
+def _hardware_inventory_price_map(db: Session, company_id: int) -> dict[str, Decimal]:
+    rows = (
+        db.query(Part.part_number, Part.standard_cost, Part.material_cost)
+        .filter(
+            Part.company_id == company_id,
+            Part.part_type.in_((PartType.HARDWARE, PartType.PURCHASED)),
+            Part.is_deleted.is_(False),
+            Part.is_active.is_(True),
+        )
+        .all()
+    )
+    out: dict[str, Decimal] = {}
+    for row in rows:
+        raw_cost = row.standard_cost if row.standard_cost and row.standard_cost > 0 else row.material_cost
+        if raw_cost and raw_cost > 0 and row.part_number:
+            out[str(row.part_number).strip().upper()] = Decimal(str(raw_cost))
+    return out
 
 
 def _read_user(
@@ -235,6 +277,26 @@ def apply_quote_drawing_ai_extract(
                 extractor_version=f"{extractor.AI_TASK}@{verified.prompt_version}",
             )
             files = service.files_for(db, quote)
+            complete_summary = None
+            if body.auto_complete or body.accept_reviewed:
+                as_of_date = date.today()
+                rate_book = _resolve_rate_book_with_fallback(db, company_id, as_of_date)
+                mat_items = catalog_service.list_materials(db, company_id, as_of=as_of_date, page=1, per_page=200)[
+                    "items"
+                ]
+                reviewer_name = f"{user.first_name or ''} {user.last_name or ''}".strip() or user.email
+                next_plan, complete_summary = complete_quote_plan_with_ai(
+                    next_plan,
+                    files=files,
+                    quote_title=quote.title,
+                    rate_book=rate_book,
+                    catalog_materials=mat_items,
+                    as_of=as_of_date,
+                    fill_missing_inputs=body.auto_complete,
+                    accept_reviewed=body.accept_reviewed,
+                    reviewer_label=f"AI Quote Assistant accepted by {reviewer_name}",
+                    hardware_inventory_prices=_hardware_inventory_price_map(db, company_id),
+                )
             quote.plan_json = next_plan.model_dump(mode="json")
             calculation = service.calculate(next_plan, files)
             quote.calculation_json = calculation
@@ -245,6 +307,12 @@ def apply_quote_drawing_ai_extract(
                 f"+{applied_summary['hardware_added']} hardware, "
                 f"+{applied_summary['assumptions_added']} assumptions"
             )
+            if complete_summary:
+                note += (
+                    f" | auto-completed ({complete_summary['operations_filled']} ops, "
+                    f"{complete_summary['materials_filled']} mats, "
+                    f"{complete_summary['reviews_cleared']} reviews cleared)"
+                )
             service._snapshot(db, quote, "ai_drawing_extract", user, note)
             quote_payload = service.serialize(db, quote)
             triage = evaluate_intake_triage(
@@ -256,12 +324,80 @@ def apply_quote_drawing_ai_extract(
             return {
                 "quote": quote_payload,
                 "applied_summary": applied_summary,
+                "complete_summary": complete_summary,
                 "triage": triage,
             }
     except AuditWriteError as exc:
         raise HTTPException(
             503,
             "AI drawing extract was not saved because its audit record could not be recorded",
+        ) from exc
+    except IntegrityError as exc:
+        raise HTTPException(
+            409,
+            "A concurrent change conflicts with this request. Reload and retry.",
+        ) from exc
+
+
+@router.post("/{quote_id}/ai-complete")
+def ai_complete_quote_draft(
+    quote_id: int,
+    body: AiCompleteQuoteRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(_write_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Fill missing costing inputs using RateBook, MaterialCatalog, and AI engineering baselines,
+    and optionally clear review flags in a single audited revision."""
+    as_of_date = body.as_of or date.today()
+    try:
+        with atomic_transaction(db):
+            quote = service.get_quote(db, company_id, quote_id)
+            service._claim(db, quote, body.expected_revision, ["draft"])
+            files = service.files_for(db, quote)
+            current_plan = QuotePlan.model_validate(quote.plan_json)
+            rate_book = _resolve_rate_book_with_fallback(db, company_id, as_of_date)
+            mat_items = catalog_service.list_materials(db, company_id, as_of=as_of_date, page=1, per_page=200)["items"]
+            reviewer_name = f"{user.first_name or ''} {user.last_name or ''}".strip() or user.email
+            next_plan, complete_summary = complete_quote_plan_with_ai(
+                current_plan,
+                files=files,
+                quote_title=quote.title,
+                rate_book=rate_book,
+                catalog_materials=mat_items,
+                as_of=as_of_date,
+                fill_missing_inputs=body.fill_missing_inputs,
+                accept_reviewed=body.accept_reviewed,
+                reviewer_label=f"Bulk reviewed by {reviewer_name} via AI Quote Assistant",
+                hardware_inventory_prices=_hardware_inventory_price_map(db, company_id),
+            )
+            quote.plan_json = next_plan.model_dump(mode="json")
+            calculation = service.calculate(next_plan, files, as_of=as_of_date)
+            quote.calculation_json = calculation
+            note = (
+                f"AI Quote Assistant ({'fill+review' if body.fill_missing_inputs and body.accept_reviewed else 'review-only' if body.accept_reviewed else 'fill-only'}): "
+                f"{complete_summary['operations_filled']} ops filled, "
+                f"{complete_summary['materials_filled']} mats filled, "
+                f"{complete_summary['hardware_offers_filled']} hw offers, "
+                f"{complete_summary['reviews_cleared']} review flags cleared"
+            )
+            service._snapshot(db, quote, "ai_quote_complete", user, note)
+            quote_payload = service.serialize(db, quote)
+            triage = evaluate_intake_triage(
+                files,
+                next_plan,
+                quote_title=quote.title,
+                calculation=calculation,
+            )
+            return {
+                "quote": quote_payload,
+                "complete_summary": complete_summary,
+                "triage": triage,
+            }
+    except AuditWriteError as exc:
+        raise HTTPException(
+            503,
+            "AI quote completion was not saved because its audit record could not be recorded",
         ) from exc
     except IntegrityError as exc:
         raise HTTPException(

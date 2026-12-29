@@ -114,7 +114,13 @@ it('extracts grounded blueprint findings, shows abstentions and CAD conflicts, a
   expect(screen.getByText(/CAD geometry conflict/i)).toBeInTheDocument();
   expect(screen.getByText(/Abstained \/ ungrounded claims \(1\)/i)).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole('button', { name: /Apply selected grounded findings to draft/i }));
-  await waitFor(() => expect(mocked.applyAiDrawingExtract).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: /Apply, AI-price & clear reviews/i }));
+  await waitFor(() =>
+    expect(mocked.applyAiDrawingExtract).toHaveBeenCalledWith(
+      10,
+      42,
+      expect.objectContaining({ auto_complete: true, accept_reviewed: true })
+    )
+  );
   expect(onApplied).toHaveBeenCalledWith(applyResp);
 });
