@@ -21388,3 +21388,15 @@ so supervisor payroll adjustments never overwrite original floor timestamps.
 |--------|------|-------------|------|
 | GET | `/fabrication-quote-catalog/presets/precision-fab` | Read-only industry-standard Precision Aerospace & Sheet-Metal Fab starter pack (7 work centers, 23 laser speed curve anchors, brake/weld/secondary defaults, and 20 stocked & aerospace sheet SKUs) | Quoting Read |
 | POST | `/fabrication-quote-catalog/presets/precision-fab/apply` | Atomically install the Precision Fab RateBook and/or 20-SKU MaterialCatalog with required audit trail, preserving existing SKU codes by default | Quoting Write |
+
+---
+
+## Multi-Level As-Built Genealogy, AS9100D Mock Recall & Typed BOM Effectivity (`app/api/endpoints/traceability_recall.py`)
+
+Strictly read-only, tenant-scoped AS9100D 8.5.2 recall and configuration-control endpoints.
+
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| GET | `/traceability/mock-recall` | Recursive multi-level forward/backward mock recall from a supplier `lot`, mill `heat`, or `serial` (bounded `max_depth` 1–10, cycle-safe, signed ISSUE/RETURN netting): returns affected lots, work orders, quarantineable stock on hand, shipped customer deliveries + CoCs, NCR coverage %, upstream mill receipts, and BOM unplanned-alternate variance flags | Authenticated |
+| GET | `/bom/part/{part_id}/resolve-effectivity` | Deterministically resolve the released BOM effective for `part_id` on company-local `as_of` date, surfacing any overlapping effectivity conflicts | Authenticated |
+| GET | `/bom/part/{part_id}/effectivity-audit` | Audit all non-deleted BOM revisions of `part_id` for overlapping released windows, inverted dates, missing effective dates, revision gaps, and inactive/deleted component parts | Authenticated |
