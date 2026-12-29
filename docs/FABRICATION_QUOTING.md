@@ -131,3 +131,12 @@ Shop qualification and operating setup:
 5. Review approved BOM/routing-to-production mappings before releasing work orders. The ERP handoff creates a customer quote package, not an automatically released engineering BOM or routing.
 
 The research and equipment baseline are in `/Users/jonwerthen/Desktop/New Quote Tool/`. The equipment list is context; it is not a source of tested speeds, labor rates, tooling inventory or accuracy claims.
+
+## End-to-End Auto-Price Wiring (PR E)
+
+`POST /api/v1/fabrication-quotes/{quote_id}/auto-price/preview` and `POST /api/v1/fabrication-quotes/{quote_id}/auto-price` connect deterministic CAD auto-drafting, the active `FabricationRateBook` (using physics-grounded log-linear thickness interpolation for laser cut speeds), effective stocked `FabricationMaterialCatalog` sheets, and isolated T0/T1 true-shape nesting into a single review-gated draft step:
+
+- **Zero silent guardrail fabrication:** Without an active saved `FabricationRateBook`, auto-pricing returns `422` unless the estimator explicitly passes `allow_guardrail_template: true`, in which case every populated line is tagged `FieldProvenance(origin="uncalibrated_guardrail", status="proposed")` and `evidence.reviewed = false`.
+- **Human-reviewed preservation:** Existing lines with `evidence.reviewed == true` are never overwritten, even in `replace_unreviewed` mode.
+- **Verified nest evidence:** When DXF/STEP contours and a fitting stocked sheet exist, nesting runs in the isolated worker and its result is saved atomically as a `FabricationQuoteFile` (`kind="nest"`) linked via `nest:<file_id>` so `nest_issues` validates cleanly while keeping human review required before approval.
+- **Rates & Catalog setup UI:** The `Catalog` tab (`CatalogSetupPanel`) loads on demand and lets estimators inspect/revise effective-dated `RateBook` revisions (including loading the uncalibrated starter guardrail template) and add stocked sheet SKUs to `MaterialCatalog`.
