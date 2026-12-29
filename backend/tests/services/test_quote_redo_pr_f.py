@@ -516,3 +516,89 @@ def test_ai_extract_and_apply_happy_path_with_grounding_and_egress_recheck(
     # Revision history records action='ai_drawing_extract'
     revs = client.get(f"/api/v1/fabrication-quotes/{qid}/revisions", headers=headers).json()["items"]
     assert revs[0]["action"] == "ai_drawing_extract"
+
+
+@pytest.mark.unit
+def test_sanitize_raw_tool_input_handles_large_multipage_weldment_quirks_and_fails_closed_on_nondict():
+    messy_payload = {
+        "drawing_legible": True,
+        "title_block": {
+            "part_number": {
+                "value": "AIDVFDC060-SPC-SKID",
+                "confidence": 98,
+                "source_page": "1",
+                "verbatim_evidence": "AIDVFDC060-SPC-SKID",
+            },
+            "quantity": {"value": "1", "confidence": None, "source_page": 0, "verbatim_evidence": ""},
+        },
+        "material": {
+            "material_family": "Mild Steel / A36",
+            "alloy": "ASTM A36 Steel (" + "C8X11.5, HSS 2X2X.25, 7GA HRPO, 11GA CRPO, " * 8 + ")",
+            "spec": "ASTM A36 / A500 Gr B / " + "AWS D1.1 " * 40,
+            "thickness_mm": 0,
+            "thickness_raw": "Multiple: " + "7GA/11GA/12GA/0.250 " * 20,
+            "confidence": 0.94,
+            "source_page": 1,
+            "verbatim_evidence": "A" * 900,
+        },
+        "forming": {"bend_count": 12.0, "bend_notes": "N" * 700, "confidence": None, "source_page": 6},
+        "welds": [
+            {
+                "process": "GMAW",
+                "weld_size_mm": 6.35,
+                "weld_length_mm": 0,
+                "callout_text": f"1/4 fillet #{i}",
+                "confidence": 0.9,
+                "source_page": 2,
+            }
+            for i in range(65)
+        ]
+        + [{"process": "TIG", "callout_text": "   ", "confidence": 0.9, "source_page": 2}],
+        "hardware": None,
+        "outside_processes": [
+            {
+                "process_name": "Powder Coat",
+                "nadcap_implied": None,
+                "confidence": 0.95,
+                "source_page": 1,
+                "verbatim_evidence": "POWDER COAT",
+            }
+        ],
+        "gdt_and_tolerances": [
+            {
+                "callout_text": "Overall skid envelope",
+                "tightest_tolerance_mm": 75.0,
+                "confidence": 0.85,
+                "source_page": 3,
+            }
+        ],
+        "compliance_cues": [
+            {"code": "AWS D1.1", "source_page": 1, "verbatim_evidence": "WELD PER AWS D1.1"},
+            {"code": "ITAR", "source_page": 1, "verbatim_evidence": ""},
+        ],
+    }
+
+    sanitized = extractor.sanitize_raw_tool_input(messy_payload)
+    parsed = extractor.RawDrawingExtraction.model_validate(sanitized)
+
+    assert parsed.drawing_legible is True
+    assert parsed.title_block.part_number is not None
+    assert parsed.title_block.part_number.confidence == 0.98
+    assert parsed.title_block.part_number.source_page == 1
+    assert parsed.title_block.quantity is not None
+    assert parsed.title_block.quantity.source_page is None
+    assert parsed.material is not None
+    assert parsed.material.material_family == "carbon_steel"
+    assert parsed.material.thickness_mm is None
+    assert len(parsed.material.alloy or "") == 250
+    assert len(parsed.welds) == 65
+    assert parsed.welds[0].process == "MIG"
+    assert parsed.hardware == []
+    assert parsed.outside_processes[0].nadcap_implied is False
+    assert parsed.gdt_and_tolerances[0].tightest_tolerance_mm is None
+    assert len(parsed.compliance_cues) == 1
+    assert parsed.compliance_cues[0].code == "other"
+
+    # Non-dict replies still fail closed on validation
+    with pytest.raises(Exception):
+        extractor.RawDrawingExtraction.model_validate(extractor.sanitize_raw_tool_input(None))
