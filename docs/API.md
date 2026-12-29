@@ -21379,3 +21379,12 @@ so supervisor payroll adjustments never overwrite original floor timestamps.
 | `PUT /shop-floor/interlock-policy` | Interactive Admin/Manager/Quality only (standing API tokens return 403); updates the two boolean interlock flags with required audit logging. |
 | `GET /shop-floor/labor-integrity?days=30` | Compare immutable `raw_clock_in`/`raw_clock_out` punches against effective timestamps (`adjusted_rate_pct`, `total_abs_drift_hours`, `large_drift_entries` >= 15 min) and report scrap-reason coding completeness. |
 | `GET /calibration/equipment/{equipment_id}/oot-impact` | AS9100D Out-of-Tolerance impact analysis: traces direct `OperationStepRecord` measurements and work-center station exposure since the last passing calibration (optional `window_start`/`window_end` overrides), listing affected work orders, customers, lots, serials, and NCR coverage %. |
+
+---
+
+## Precision Fab Quoting Catalog Starter Pack (`app/api/endpoints/fabrication_quote_catalog.py`)
+
+| Method | Path | Description | Auth |
+|--------|------|-------------|------|
+| GET | `/fabrication-quote-catalog/presets/precision-fab` | Read-only industry-standard Precision Aerospace & Sheet-Metal Fab starter pack (7 work centers, 23 laser speed curve anchors, brake/weld/secondary defaults, and 20 stocked & aerospace sheet SKUs) | Quoting Read |
+| POST | `/fabrication-quote-catalog/presets/precision-fab/apply` | Atomically install the Precision Fab RateBook and/or 20-SKU MaterialCatalog with required audit trail, preserving existing SKU codes by default | Quoting Write |
