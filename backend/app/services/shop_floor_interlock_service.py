@@ -13,7 +13,7 @@ Safety & backward-compatibility invariants:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -29,6 +29,7 @@ from app.models.user import User
 from app.models.work_center import WorkCenter
 from app.models.work_order import WorkOrder, WorkOrderOperation
 from app.services.audit_service import AuditService
+from app.services.company_time import company_today, company_window
 from app.services.operator_qualification_service import evaluate_operator_qualification
 
 INTERLOCK_BLOCKED_AUDIT_ACTION = "SHOP_FLOOR_INTERLOCK_BLOCKED"
@@ -255,7 +256,7 @@ def compute_oot_impact_report(
         None,
     )
 
-    today = date.today()
+    today = company_today(db, company_id)
     win_end_date = window_end_override or (latest_fail.calibration_date if latest_fail else today)
     win_start_date = (
         window_start_override
@@ -263,8 +264,7 @@ def compute_oot_impact_report(
         or eq.last_calibration_date
         or (win_end_date - timedelta(days=365))
     )
-    win_start_dt = datetime.combine(win_start_date, time.min)
-    win_end_dt = datetime.combine(win_end_date, time.max)
+    win_start_dt, win_end_dt = company_window(db, company_id, win_start_date, win_end_date)
 
     eff_status, days_over = effective_equipment_status(eq, today=today)
 
@@ -280,7 +280,7 @@ def compute_oot_impact_report(
             OperationStepRecord.company_id == company_id,
             OperationStepRecord.equipment_id == eq.id,
             OperationStepRecord.recorded_at >= win_start_dt,
-            OperationStepRecord.recorded_at <= win_end_dt,
+            OperationStepRecord.recorded_at < win_end_dt,
         )
         .order_by(OperationStepRecord.recorded_at.desc())
         .all()
@@ -345,7 +345,7 @@ def compute_oot_impact_report(
                 TimeEntry.company_id == company_id,
                 TimeEntry.work_center_id.in_(wc_ids),
                 TimeEntry.clock_in >= win_start_dt,
-                TimeEntry.clock_in <= win_end_dt,
+                TimeEntry.clock_in < win_end_dt,
                 TimeEntry.work_order_id.isnot(None),
             )
             .all()
