@@ -45,6 +45,7 @@ export function AiDrawingExtractCard({
   const [confirmNonItar, setConfirmNonItar] = useState(false);
   const [result, setResult] = useState<AiDrawingExtractResponse | null>(null);
   const [selected, setSelected] = useState<AiApplySection[]>(ALL_SECTIONS.map(s => s.id));
+  const [autoCompleteOnApply, setAutoCompleteOnApply] = useState(true);
 
   const toggleSection = (sec: AiApplySection) => {
     setSelected(prev => (prev.includes(sec) ? prev.filter(s => s !== sec) : [...prev, sec]));
@@ -78,6 +79,8 @@ export function AiDrawingExtractCard({
         expected_revision: revision,
         extract_token: result.extract_token,
         sections: selected,
+        auto_complete: autoCompleteOnApply,
+        accept_reviewed: autoCompleteOnApply,
       });
       setResult(null);
       onApplied?.(resp);
@@ -258,6 +261,13 @@ export function AiDrawingExtractCard({
                   </label>
                 ))}
               </div>
+              <div style={{ marginTop: 8 }}>
+                <Toggle
+                  label="AI auto-price missing inputs & accept grounded reviews on apply (skip manual checkboxes)"
+                  checked={autoCompleteOnApply}
+                  onChange={setAutoCompleteOnApply}
+                />
+              </div>
               <div className="fq-actions" style={{ marginTop: 8 }}>
                 <button
                   type="button"
@@ -266,7 +276,11 @@ export function AiDrawingExtractCard({
                   onClick={() => void runApply()}
                 >
                   <CheckCircle2 size={14} />
-                  {applying ? 'Applying grounded findings…' : 'Apply selected grounded findings to draft'}
+                  {applying
+                    ? 'Applying grounded findings…'
+                    : autoCompleteOnApply
+                      ? 'Apply, AI-price & clear reviews'
+                      : 'Apply selected grounded findings to draft'}
                 </button>
               </div>
             </div>
