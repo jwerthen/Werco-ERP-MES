@@ -8192,6 +8192,30 @@ class ApiService {
   ): Promise<import('../types/shopFloorInterlocks').OotImpactReport> {
     return (await this.api.get(`/calibration/equipment/${equipmentId}/oot-impact`, { params })).data;
   }
+
+  async runMockRecall(params: {
+    query_type: import('../types/genealogyRecall').RecallQueryType;
+    q: string;
+    direction?: import('../types/genealogyRecall').RecallDirection;
+    max_depth?: number;
+  }): Promise<import('../types/genealogyRecall').MockRecallReport> {
+    return (await this.api.get('/traceability/mock-recall', { params })).data;
+  }
+
+  async resolveBomEffectivity(
+    partId: number,
+    asOf?: string
+  ): Promise<import('../types/genealogyRecall').BomEffectivityResolution> {
+    return (
+      await this.api.get(`/bom/part/${partId}/resolve-effectivity`, {
+        params: asOf ? { as_of: asOf } : undefined,
+      })
+    ).data;
+  }
+
+  async auditBomEffectivity(partId: number): Promise<import('../types/genealogyRecall').BomEffectivityAudit> {
+    return (await this.api.get(`/bom/part/${partId}/effectivity-audit`)).data;
+  }
 }
 
 export const api = new ApiService();

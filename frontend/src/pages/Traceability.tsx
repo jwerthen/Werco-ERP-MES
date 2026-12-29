@@ -3,6 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import api from '../services/api';
 import { ErrorState } from '../components/ui';
 import { PageHeader } from '../components/ui/PageHeader';
+import MockRecallPanel from '../components/traceability/MockRecallPanel';
+import type { RecallQueryType } from '../types/genealogyRecall';
 import { CertificateDownload } from '../components/receiving/ReceiptCertificateField';
 import { usePermissions } from '../hooks/usePermissions';
 import { canAccessPath } from '../utils/routeAccess';
@@ -93,6 +95,11 @@ export default function Traceability() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
+  const [showMockRecall, setShowMockRecall] = useState(false);
+  const [recallSeed, setRecallSeed] = useState<{ type: RecallQueryType; value: string }>({
+    type: 'heat',
+    value: '',
+  });
   const requestId = useRef(0);
   const [retry, setRetry] = useState(0);
   const { can } = usePermissions();
@@ -182,7 +189,32 @@ export default function Traceability() {
       <PageHeader
         title="Lot / Serial Traceability"
         description="AS9100D lot, serial, and cert tracking across the full production lifecycle — receiving through shipment."
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              if (!showMockRecall && lotTrace) {
+                if (lotTrace.heat_lot) setRecallSeed({ type: 'heat', value: lotTrace.heat_lot });
+                else if (lotTrace.lot_number) setRecallSeed({ type: 'lot', value: lotTrace.lot_number });
+                else if (lotTrace.serial_number) setRecallSeed({ type: 'serial', value: lotTrace.serial_number });
+              }
+              setShowMockRecall(v => !v);
+            }}
+            className="btn-secondary flex items-center"
+          >
+            <ExclamationTriangleIcon className="h-4 w-4 mr-1.5 text-fd-amber" />
+            {showMockRecall ? 'Hide Mock Recall' : 'Mock Recall'}
+          </button>
+        }
       />
+
+      {showMockRecall && (
+        <MockRecallPanel
+          initialQueryType={recallSeed.type}
+          initialQuery={recallSeed.value}
+          onClose={() => setShowMockRecall(false)}
+        />
+      )}
 
       {/* Search */}
       <div className="bg-fd-panel border border-fd-line rounded-sm p-3" data-tour="qa-traceability">

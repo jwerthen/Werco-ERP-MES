@@ -93,6 +93,7 @@ from app.api.endpoints import (
     system_health,
     tool_management,
     traceability,
+    traceability_recall,
     user_workspaces,
     users,
     visitor_logs,
@@ -135,6 +136,7 @@ api_router.include_router(part_change_log.router, tags=["Part Change Log"])
 api_router.include_router(part_same_as.router, prefix="/parts", tags=["Part Same-As"])
 api_router.include_router(materials.router, prefix="/materials", tags=["Materials & Supplies"])
 api_router.include_router(bom.router, prefix="/bom", tags=["Bill of Materials"])
+api_router.include_router(traceability_recall.bom_router, prefix="/bom", tags=["Bill of Materials"])
 api_router.include_router(routing.router, prefix="/routing", tags=["Routing"])
 api_router.include_router(process_sheets.router, prefix="/process-sheets", tags=["Process Sheets"])
 api_router.include_router(stock_piece.router, prefix="/inventory", tags=["Inventory"])
@@ -202,6 +204,7 @@ api_router.include_router(calibration.router, prefix="/calibration", tags=["Cali
 api_router.include_router(shop_floor_interlocks.calibration_router, prefix="/calibration", tags=["Calibration"])
 api_router.include_router(scanner.router, prefix="/scanner", tags=["Scanner"])
 api_router.include_router(traceability.router, prefix="/traceability", tags=["Traceability"])
+api_router.include_router(traceability_recall.traceability_router, prefix="/traceability", tags=["Traceability"])
 api_router.include_router(audit.router, prefix="/audit", tags=["Audit"])
 api_router.include_router(admin_settings.router, prefix="/admin/settings", tags=["Admin Settings"])
 api_router.include_router(system_health.router, prefix="/admin", tags=["Admin Settings"])

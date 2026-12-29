@@ -2,6 +2,7 @@ import { BOMItemEditor, EditableBOMItem } from '../components/parts/BOMItemEdito
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../services/api';
 import { Modal } from '../components/ui/Modal';
+import BomEffectivityModal from '../components/bom/BomEffectivityModal';
 import { LoadingButton } from '../components/ui/LoadingButton';
 import { PageHeader } from '../components/ui/PageHeader';
 import { SkeletonTable } from '../components/ui/Skeleton';
@@ -164,6 +165,7 @@ export default function BOMPage() {
   const [explodedView, setExplodedView] = useState<BOMItem[]>([]);
   const [expandedItems, setExpandedItems] = useState<Set<number>>(new Set());
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [effectivityAuditPart, setEffectivityAuditPart] = useState<{ id: number; label: string } | null>(null);
   const [creatingBOM, setCreatingBOM] = useState(false);
   const [creatingPart, setCreatingPart] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -837,6 +839,18 @@ export default function BOMPage() {
                       Multi-Level
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEffectivityAuditPart({
+                        id: selectedBOM.part_id,
+                        label: selectedBOM.part?.part_number || `Part #${selectedBOM.part_id}`,
+                      })
+                    }
+                    className="btn-secondary text-sm"
+                  >
+                    Effectivity Audit
+                  </button>
                   {selectedBOM.status === 'draft' && (
                     <>
                       <button onClick={() => setShowAddItemModal(true)} className="btn-secondary flex items-center">
@@ -1891,6 +1905,12 @@ export default function BOMPage() {
         onCancel={() => {
           if (!unreleasePending) setUnreleaseConfirmOpen(false);
         }}
+      />
+
+      <BomEffectivityModal
+        partId={effectivityAuditPart?.id ?? null}
+        partLabel={effectivityAuditPart?.label}
+        onClose={() => setEffectivityAuditPart(null)}
       />
     </div>
   );
