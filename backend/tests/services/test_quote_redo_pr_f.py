@@ -16,7 +16,6 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy.orm import Session
 
-from app.models.company import Company
 from app.models.customer import Customer
 from app.models.governance import CustomerContract, DataClassification
 from app.models.user import UserRole
@@ -106,10 +105,21 @@ def test_model_router_defaults_to_sonnet_and_escalates_to_opus():
 
 
 @pytest.mark.unit
-def test_slice_pdf_caps_multi_page_packet_to_five_pages():
-    pdf = _make_pdf_bytes([f"Drawing Sheet {i} BRKT-100 6061-T6 0.125 IN" for i in range(1, 8)])
+def test_slice_pdf_analyzes_full_multi_page_packet_by_default_and_honors_explicit_cap():
+    pdf = _make_pdf_bytes([f"Drawing Sheet {i} BRKT-100 6061-T6 0.125 IN" for i in range(1, 9)])
+    assert extractor.AI_MAX_PAGES == 100
+
+    # Default analyses all 8 pages with zero truncation
+    full = extractor.slice_pdf_pages(pdf)
+    assert full.total_pages == 8
+    assert full.pages_analyzed == 8
+    assert full.truncated_pages is False
+    assert len(full.page_texts) == 8
+    assert "Drawing Sheet 8" in full.page_texts[8]
+
+    # Explicit smaller cap still slices deterministically when requested
     bounded = extractor.slice_pdf_pages(pdf, max_pages=5)
-    assert bounded.total_pages == 7
+    assert bounded.total_pages == 8
     assert bounded.pages_analyzed == 5
     assert bounded.truncated_pages is True
     assert len(bounded.page_texts) == 5

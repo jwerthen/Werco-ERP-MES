@@ -11,9 +11,10 @@ Design & safety invariants:
      Distribution-Statement cues.
    - Gate 4: If the quote has no assigned customer yet, the caller must explicitly pass
      ``confirm_non_export_controlled=True``.
-3. **Native Anthropic PDF + Prompt Caching + Smart Page Slicing**:
-   - Caps payloads to ``AI_MAX_PDF_BYTES`` (15 MiB) and ``AI_MAX_PAGES`` (5 pages, slicing with ``pypdf``
-     and recording partial-page warnings when a multi-page packet exceeds the cap).
+3. **Native Anthropic PDF + Prompt Caching + Full Multi-Page Support**:
+   - Caps payloads to ``AI_MAX_PDF_BYTES`` (20 MiB) and ``AI_MAX_PAGES`` (100 pages — Anthropic's native
+     PDF ceiling, slicing with ``pypdf`` only if a caller requests a smaller ``max_pages`` or a packet
+     exceeds 100 pages).
    - Routes to ``claude-sonnet-4-6`` by default, with optional ``claude-opus-4-8`` reasoning escalation.
    - Forced tool call (``record_drawing_quote_extraction``) with cached system/tool prefix.
 4. **Multi-Signal Grounding & Conformal Abstention**:
@@ -46,7 +47,7 @@ from decimal import Decimal
 from typing import Any, Literal, Optional
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -80,10 +81,10 @@ AI_TASK = "fabrication_quote_drawing_extract"
 AI_FEATURE = "fabrication_quote_drawing_extract"
 EXTRACTOR_VERSION = f"{FABRICATION_QUOTE_DRAWING_EXTRACT_PROMPT.id}@{FABRICATION_QUOTE_DRAWING_EXTRACT_PROMPT.version}"
 
-AI_MAX_PDF_BYTES = 15 * 1024 * 1024
-AI_MAX_PAGES = 5
-AI_MAX_OUTPUT_TOKENS = 4096
-AI_TIMEOUT_SECONDS = 90.0
+AI_MAX_PDF_BYTES = 20 * 1024 * 1024
+AI_MAX_PAGES = 100
+AI_MAX_OUTPUT_TOKENS = 8192
+AI_TIMEOUT_SECONDS = 180.0
 AI_MAX_RETRIES = 1
 DEFAULT_CONFIDENCE_THRESHOLD = 0.80
 TOKEN_TTL_SECONDS = 2 * 60 * 60
@@ -108,7 +109,7 @@ UNASSIGNED_CUSTOMER_CONFIRM_DETAIL = (
     "pass confirm_non_export_controlled=true to confirm the drawing is not ITAR/EAR/CUI."
 )
 NOT_PDF_DETAIL = "AI blueprint extraction only accepts PDF files attached to the quote."
-TOO_LARGE_DETAIL = "This PDF exceeds the 15 MiB AI extraction limit. Review the drawing manually."
+TOO_LARGE_DETAIL = "This PDF exceeds the 20 MiB AI extraction limit. Review the drawing manually."
 UNREADABLE_PDF_DETAIL = "This PDF is encrypted or could not be opened safely for AI extraction."
 NOT_CONFIGURED_DETAIL = "Anthropic AI extraction is not configured on this server."
 AI_FAILED_DETAIL = "The AI blueprint extraction call failed. Retry or enter requirements manually."
@@ -157,6 +158,12 @@ class RawTitleBlock(BaseModel):
     units: Optional[RawGroundedString] = None
 
 
+def _nonpositive_to_none(v: Any) -> Any:
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v <= 0:
+        return None
+    return v
+
+
 class RawMaterialSpec(BaseModel):
     model_config = ConfigDict(extra="ignore")
     material_family: Optional[
@@ -169,6 +176,11 @@ class RawMaterialSpec(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     source_page: Optional[int] = Field(default=None, ge=1, le=500)
     verbatim_evidence: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("thickness_mm", mode="before")
+    @classmethod
+    def _coerce_thickness(cls, v: Any) -> Any:
+        return _nonpositive_to_none(v)
 
 
 class RawFormingSpec(BaseModel):
@@ -190,6 +202,11 @@ class RawWeldCallout(BaseModel):
     source_page: Optional[int] = Field(default=None, ge=1, le=500)
     verbatim_evidence: Optional[str] = Field(default=None, max_length=500)
 
+    @field_validator("weld_size_mm", "weld_length_mm", mode="before")
+    @classmethod
+    def _coerce_weld_nums(cls, v: Any) -> Any:
+        return _nonpositive_to_none(v)
+
 
 class RawHardwareCallout(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -200,6 +217,11 @@ class RawHardwareCallout(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     source_page: Optional[int] = Field(default=None, ge=1, le=500)
     verbatim_evidence: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("quantity_per_part", mode="before")
+    @classmethod
+    def _coerce_qty(cls, v: Any) -> Any:
+        return _nonpositive_to_none(v)
 
 
 class RawOutsideProcess(BaseModel):
@@ -219,6 +241,11 @@ class RawGdtCallout(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     source_page: Optional[int] = Field(default=None, ge=1, le=500)
     verbatim_evidence: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("tightest_tolerance_mm", mode="before")
+    @classmethod
+    def _coerce_tol(cls, v: Any) -> Any:
+        return _nonpositive_to_none(v)
 
 
 class RawComplianceCue(BaseModel):

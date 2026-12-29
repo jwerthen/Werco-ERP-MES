@@ -106,6 +106,11 @@ it('extracts grounded blueprint findings, shows abstentions and CAD conflicts, a
 
   fireEvent.click(screen.getByRole('button', { name: /Extract blueprint specs with AI/i }));
   expect(await screen.findByText(/claude-sonnet-4-6/i)).toBeInTheDocument();
+  expect(mocked.aiExtractDrawing).toHaveBeenCalledWith(
+    10,
+    42,
+    expect.objectContaining({ max_pages: 100 })
+  );
   expect(screen.getByText(/CAD geometry conflict/i)).toBeInTheDocument();
   expect(screen.getByText(/Abstained \/ ungrounded claims \(1\)/i)).toBeInTheDocument();
 
