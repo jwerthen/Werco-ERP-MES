@@ -1,5 +1,5 @@
 import api from '../../services/api';
-import type { ActualObservation, AiApplySection, AiDrawingApplyResponse, AiDrawingExtractResponse, AutoDraftApplyResponse, AutoPriceApplyResponse, AutoPricePreviewResponse, AutoPriceRequest, CalculationResult, CommercialTerms, DueDatePromiseResult, IntakeTriageReport, MaterialCatalogItem, NestCandidatesResponse, ProcessProfile, ProcessProfileWrite, QuantityTier, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RateBookRecord, RevisionSummary, SaveCommercialTermsPayload } from './types';
+import type { ActualObservation, AiApplySection, AiDrawingApplyResponse, AiDrawingExtractResponse, AutoDraftApplyResponse, AutoPriceApplyResponse, AutoPricePreviewResponse, AutoPriceRequest, CalculationResult, CommercialTerms, DueDatePromiseResult, IntakeTriageReport, InventoryPricingSummary, MaterialCatalogItem, NestCandidatesResponse, ProcessProfile, ProcessProfileWrite, QuantityTier, QuotePlan, QuoteRecord, QuoteSummary, QuoteWrite, RateBookRecord, RevisionSummary, SaveCommercialTermsPayload, SyncInventoryPricingResponse } from './types';
 
 const base = '/fabrication-quotes';
 export const fabricationQuoteApi = {
@@ -40,8 +40,9 @@ export const fabricationQuoteApi = {
   activeRateBook: () => api.request<RateBookRecord>({ method: 'GET', url: '/fabrication-quote-catalog/rate-books/active' }),
   listRateBooks: () => api.request<{ items: RateBookRecord[]; total: number }>({ method: 'GET', url: '/fabrication-quote-catalog/rate-books', params: { per_page: 50 } }),
   saveRateBook: (data: Record<string, unknown>) => api.request<RateBookRecord>({ method: 'POST', url: '/fabrication-quote-catalog/rate-books', data }),
-  listCatalogMaterials: () => api.request<{ items: MaterialCatalogItem[]; total: number }>({ method: 'GET', url: '/fabrication-quote-catalog/materials', params: { per_page: 200 } }),
+  listCatalogMaterials: (params?: { use_inventory_pricing?: boolean }) => api.request<{ items: MaterialCatalogItem[]; total: number; inventory_pricing_summary?: InventoryPricingSummary }>({ method: 'GET', url: '/fabrication-quote-catalog/materials', params: { per_page: 200, use_inventory_pricing: params?.use_inventory_pricing ?? true } }),
   saveCatalogMaterial: (data: Record<string, unknown>) => api.request<MaterialCatalogItem>({ method: 'POST', url: '/fabrication-quote-catalog/materials', data }),
+  syncInventoryMaterialPricing: (data?: { effective_from?: string | null; import_missing_sheets?: boolean; dry_run?: boolean }) => api.request<SyncInventoryPricingResponse>({ method: 'POST', url: '/fabrication-quote-catalog/materials/sync-inventory-pricing', data: { import_missing_sheets: true, dry_run: false, ...(data || {}) } }),
   commercial: (id: number) => api.request<CommercialTerms>({ method: 'GET', url: `${base}/${id}/commercial` }),
   saveCommercial: (id: number, data: SaveCommercialTermsPayload) => api.request<CommercialTerms>({ method: 'PUT', url: `${base}/${id}/commercial`, data }),
   computeDueDatePromise: (id: number, data: { engineering_days?: number; material_procurement_days?: number; outside_service_days?: number; include_contingent_rfq?: boolean; buffer_factor?: number }) => api.request<DueDatePromiseResult>({ method: 'POST', url: `${base}/${id}/due-date-promise`, data }),

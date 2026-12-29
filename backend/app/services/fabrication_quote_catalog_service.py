@@ -13,8 +13,16 @@ from sqlalchemy.orm import Session
 
 from app.models.fabrication_quote_catalog import FabricationMaterialCatalog, FabricationRateBook
 from app.models.user import User
-from app.schemas.fabrication_quote_catalog import SaveFabricationMaterialCatalogItem, SaveFabricationRateBook
+from app.schemas.fabrication_quote_catalog import (
+    SaveFabricationMaterialCatalogItem,
+    SaveFabricationRateBook,
+    SyncInventoryPricingRequest,
+)
 from app.services.audit_service import AuditService
+from app.services.fabrication_quote_inventory_pricing import (
+    overlay_inventory_pricing,
+    sync_inventory_pricing_to_catalog,
+)
 from app.services.fabrication_quote_service import digest, iso
 
 
@@ -76,8 +84,12 @@ def serialize_material_item(row: FabricationMaterialCatalog, *, as_of: Optional[
         "alloy_surcharge": _dec_str(surcharge),
         "freight_per_unit": _dec_str(freight),
         "effective_unit_cost": _dec_str(effective_unit_cost),
+        "catalog_effective_unit_cost": _dec_str(effective_unit_cost),
         "scrap_credit_pct": _dec_str(row.scrap_credit_pct),
         "price_unit": row.price_unit,
+        "catalog_price_unit": row.price_unit,
+        "pricing_source": "catalog",
+        "inventory_pricing": None,
         "effective_from": row.effective_from.isoformat(),
         "valid_until": row.valid_until.isoformat() if row.valid_until else None,
         "is_effective": is_effective,
@@ -249,6 +261,7 @@ def list_materials(
     alloy: Optional[str] = None,
     stocked_only: bool = False,
     as_of: Optional[date] = None,
+    use_inventory_pricing: bool = True,
     page: int = 1,
     per_page: int = 100,
 ) -> Dict[str, Any]:
@@ -289,7 +302,37 @@ def list_materials(
         .limit(per_page)
         .all()
     )
-    return {"items": [serialize_material_item(r, as_of=as_of) for r in rows], "total": total}
+    items = [serialize_material_item(r, as_of=as_of) for r in rows]
+    if use_inventory_pricing:
+        items, inv_summary = overlay_inventory_pricing(db, company_id, items)
+    else:
+        inv_summary = {
+            "enabled": False,
+            "total_catalog_items": len(items),
+            "matched_count": 0,
+            "on_hand_count": 0,
+            "latest_po_count": 0,
+            "standard_cost_count": 0,
+            "catalog_fallback_count": len(items),
+            "unimported_inventory_sheet_count": 0,
+        }
+    return {"items": items, "total": total, "inventory_pricing_summary": inv_summary}
+
+
+def sync_inventory_pricing(
+    db: Session,
+    company_id: int,
+    user: User,
+    value: SyncInventoryPricingRequest,
+) -> Dict[str, Any]:
+    return sync_inventory_pricing_to_catalog(
+        db,
+        company_id,
+        user,
+        effective_from=value.effective_from,
+        import_missing_sheets=value.import_missing_sheets,
+        dry_run=value.dry_run,
+    )
 
 
 def list_material_revisions(

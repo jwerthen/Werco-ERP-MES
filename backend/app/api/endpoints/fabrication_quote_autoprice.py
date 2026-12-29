@@ -54,6 +54,7 @@ class AutoPricePreviewRequest(StrictModel):
     material_family: MaterialFamily | None = None
     alloy: str | None = Field(default=None, max_length=64)
     thickness_mm: Positive | None = None
+    use_inventory_pricing: bool = True
     as_of: date | None = None
 
 
@@ -154,7 +155,14 @@ def _prepare_auto_price_inputs(
     max_w = max((float(c.get("width_mm") or 0.0) for c in candidates), default=0.0)
     max_h = max((float(c.get("height_mm") or 0.0) for c in candidates), default=0.0)
 
-    mat_list = catalog_service.list_materials(db, company_id, as_of=as_of, page=1, per_page=200)["items"]
+    mat_list = catalog_service.list_materials(
+        db,
+        company_id,
+        as_of=as_of,
+        use_inventory_pricing=body.use_inventory_pricing,
+        page=1,
+        per_page=200,
+    )["items"]
     matched_material, mat_warnings = select_material_catalog_item(
         mat_list,
         currency=working_plan.currency,

@@ -11,6 +11,7 @@ jest.mock('./api', () => ({
     guardrailRateBookTemplate: jest.fn(),
     saveRateBook: jest.fn(),
     saveCatalogMaterial: jest.fn(),
+    syncInventoryMaterialPricing: jest.fn(),
   },
 }));
 
@@ -86,6 +87,16 @@ beforeEach(() => {
     effective_from: '2026-12-29',
   });
   mocked.saveCatalogMaterial.mockResolvedValue(savedMaterial);
+  mocked.syncInventoryMaterialPricing.mockResolvedValue({
+    dry_run: false,
+    effective_from: '2026-12-29',
+    updated_count: 1,
+    imported_count: 1,
+    unchanged_count: 0,
+    updated_items: [],
+    imported_items: [],
+    unchanged_skus: [],
+  });
 });
 
 it('loads starter guardrail template, saves RateBook revision, and adds a preset sheet SKU', async () => {
@@ -107,4 +118,64 @@ it('loads starter guardrail template, saves RateBook revision, and adds a preset
 
   await waitFor(() => expect(mocked.saveCatalogMaterial).toHaveBeenCalledTimes(1));
   expect(await screen.findByText('AL-6061-063-48X120')).toBeInTheDocument();
+});
+
+it('displays live ERP inventory pricing badges and syncs inventory prices into MaterialCatalog', async () => {
+  mocked.listCatalogMaterials.mockResolvedValue({
+    items: [
+      {
+        ...savedMaterial,
+        effective_unit_cost: '140',
+        catalog_effective_unit_cost: '163',
+        pricing_source: 'inventory_on_hand',
+        inventory_pricing: {
+          matched: true,
+          match_method: 'exact_sku',
+          price_source: 'inventory_on_hand',
+          part_id: 77,
+          part_number: 'AL-6061-063-48X120',
+          part_name: '0.063 x 48 x 120 6061-T6 Sheet',
+          unit_cost: '140',
+          price_unit: 'sheet',
+          on_hand_qty: '15',
+          available_qty: '13',
+          lot_count: 2,
+          latest_received_date: '2026-12-20',
+          po_number: 'PO-2026-0115',
+          po_date: null,
+          vendor_name: 'Ryerson Metal Supply',
+          catalog_effective_unit_cost: '163',
+          catalog_price_unit: 'sheet',
+        },
+      },
+    ],
+    total: 1,
+    inventory_pricing_summary: {
+      enabled: true,
+      total_catalog_items: 1,
+      matched_count: 1,
+      on_hand_count: 1,
+      latest_po_count: 0,
+      standard_cost_count: 0,
+      catalog_fallback_count: 0,
+      unimported_inventory_sheet_count: 2,
+    },
+  });
+
+  render(<CatalogSetupPanel canWrite={true} busy={false} />);
+
+  expect(await screen.findByText(/Inventory · On-Hand/i)).toBeInTheDocument();
+  expect(screen.getByText(/USD 140 \/ sheet/i)).toBeInTheDocument();
+  expect(screen.getByText(/Catalog fallback: USD 163 \/ sheet/i)).toBeInTheDocument();
+  expect(screen.getByText(/15 on hand/i)).toBeInTheDocument();
+
+  const syncBtn = screen.getByRole('button', { name: /Sync & import from inventory/i });
+  fireEvent.click(syncBtn);
+
+  await waitFor(() =>
+    expect(mocked.syncInventoryMaterialPricing).toHaveBeenCalledWith(
+      expect.objectContaining({ import_missing_sheets: true, dry_run: false })
+    )
+  );
+  expect(await screen.findByText(/updated 1 SKU\(s\), imported 1 stocked sheet\(s\)/i)).toBeInTheDocument();
 });

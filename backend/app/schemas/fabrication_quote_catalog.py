@@ -138,3 +138,9 @@ class SaveFabricationMaterialCatalogItem(StrictModel):
         if self.valid_until is not None and self.valid_until < self.effective_from:
             raise ValueError("valid_until must be on or after effective_from")
         return self
+
+
+class SyncInventoryPricingRequest(StrictModel):
+    effective_from: date | None = None
+    import_missing_sheets: bool = True
+    dry_run: bool = False
