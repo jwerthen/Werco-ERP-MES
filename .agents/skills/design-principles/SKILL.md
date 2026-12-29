@@ -41,7 +41,9 @@ Read this file fresh. Prefer a mechanical check (test, type, lint, CI) over addi
 ## UX
 
 17. **Long work-order and part labels stay fully readable in pickers.** Clipped numbers such as M3-100S-90S-36PF-B-HSG cannot be chosen safely. (#502, #504)
+19. **Every UI/UX change ships with before and after screenshots in the PR.** Jon reviews visual changes from screenshots. (Jon standing rule 2026-12-17; `docs/CLOUD_AGENTS.md`; #499–#505)
 
 ## Ops / deploy
 
 18. **Required CI check names stay stable when the suite is sharded.** Branch protection keys off those names. (#495)
+20. **Production deploys only an exact-SHA, green `main`, and superseded releases are skipped.** What is live must be exactly what passed CI. (#204, `ebbe7fb0`, `ci-cd.yml`)
