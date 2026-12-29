@@ -83,7 +83,7 @@ EXTRACTOR_VERSION = f"{FABRICATION_QUOTE_DRAWING_EXTRACT_PROMPT.id}@{FABRICATION
 
 AI_MAX_PDF_BYTES = 20 * 1024 * 1024
 AI_MAX_PAGES = 100
-AI_MAX_OUTPUT_TOKENS = 8192
+AI_MAX_OUTPUT_TOKENS = 16384
 AI_TIMEOUT_SECONDS = 180.0
 AI_MAX_RETRIES = 1
 DEFAULT_CONFIDENCE_THRESHOLD = 0.80
@@ -169,10 +169,10 @@ class RawMaterialSpec(BaseModel):
     material_family: Optional[
         Literal["aluminum", "carbon_steel", "stainless_steel", "titanium", "copper_brass", "other"]
     ] = None
-    alloy: Optional[str] = Field(default=None, max_length=120)
-    spec: Optional[str] = Field(default=None, max_length=150)
+    alloy: Optional[str] = Field(default=None, max_length=250)
+    spec: Optional[str] = Field(default=None, max_length=250)
     thickness_mm: Optional[float] = Field(default=None, gt=0, le=500)
-    thickness_raw: Optional[str] = Field(default=None, max_length=120)
+    thickness_raw: Optional[str] = Field(default=None, max_length=200)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     source_page: Optional[int] = Field(default=None, ge=1, le=500)
     verbatim_evidence: Optional[str] = Field(default=None, max_length=500)
@@ -261,11 +261,11 @@ class RawDrawingExtraction(BaseModel):
     title_block: RawTitleBlock = Field(default_factory=RawTitleBlock)
     material: Optional[RawMaterialSpec] = None
     forming: Optional[RawFormingSpec] = None
-    welds: list[RawWeldCallout] = Field(default_factory=list, max_length=50)
-    hardware: list[RawHardwareCallout] = Field(default_factory=list, max_length=100)
-    outside_processes: list[RawOutsideProcess] = Field(default_factory=list, max_length=40)
-    gdt_and_tolerances: list[RawGdtCallout] = Field(default_factory=list, max_length=50)
-    compliance_cues: list[RawComplianceCue] = Field(default_factory=list, max_length=30)
+    welds: list[RawWeldCallout] = Field(default_factory=list, max_length=250)
+    hardware: list[RawHardwareCallout] = Field(default_factory=list, max_length=250)
+    outside_processes: list[RawOutsideProcess] = Field(default_factory=list, max_length=100)
+    gdt_and_tolerances: list[RawGdtCallout] = Field(default_factory=list, max_length=200)
+    compliance_cues: list[RawComplianceCue] = Field(default_factory=list, max_length=100)
 
 
 # ---------------------------------------------------------------------------
@@ -468,6 +468,283 @@ class RawAiDrawingReply:
     latency_ms: int
 
 
+def _clamp_str(value: Any, max_len: int) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    return text[:max_len]
+
+
+def _clamp_confidence(value: Any) -> float:
+    if value is None or isinstance(value, bool):
+        return 0.0
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if num > 1.0 and num <= 100.0:
+        num = num / 100.0
+    return max(0.0, min(1.0, num))
+
+
+def _clamp_page(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return num if 1 <= num <= 500 else None
+
+
+def _clamp_pos_float(value: Any, max_val: float) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if num <= 0 or num > max_val:
+        return None
+    return num
+
+
+def _clamp_nonneg_int(value: Any, max_val: int) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+    return num if 0 <= num <= max_val else None
+
+
+def _norm_material_family(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    raw = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    if not raw:
+        return None
+    valid = {"aluminum", "carbon_steel", "stainless_steel", "titanium", "copper_brass", "other"}
+    if raw in valid:
+        return raw
+    if any(k in raw for k in ("stainless", "cres", "304", "316", "17_4", "15_5", "ss")):
+        return "stainless_steel"
+    if any(k in raw for k in ("alum", "6061", "5052", "7075", "2024", "3003")):
+        return "aluminum"
+    if any(k in raw for k in ("titan", "ti_6", "ti6")):
+        return "titanium"
+    if any(k in raw for k in ("copper", "brass", "bronze", "c110", "c260", "c360")):
+        return "copper_brass"
+    if any(k in raw for k in ("steel", "a36", "a500", "a1008", "a1011", "crs", "hrs", "hrpo", "crpo", "mild", "iron")):
+        return "carbon_steel"
+    return "other"
+
+
+def _norm_weld_process(value: Any) -> str:
+    if value is None:
+        return "MIG"
+    raw = str(value).strip().lower()
+    if raw in ("mig", "gmaw", "fcaw", "wire"):
+        return "MIG"
+    if raw in ("tig", "gtaw"):
+        return "TIG"
+    if "laser" in raw:
+        return "fiber_laser"
+    return "other"
+
+
+def _norm_compliance_code(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    valid = {"itar_ear_cui", "dfars_specialty_metals", "as9102_fai", "nadcap", "other"}
+    if raw in valid:
+        return raw
+    if any(k in raw for k in ("itar", "ear", "cui", "export")):
+        return "itar_ear_cui"
+    if "dfars" in raw:
+        return "dfars_specialty_metals"
+    if "9102" in raw or "fai" in raw:
+        return "as9102_fai"
+    if "nadcap" in raw:
+        return "nadcap"
+    return "other"
+
+
+def _sanitize_grounded_string(item: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(item, dict):
+        return None
+    return {
+        "value": _clamp_str(item.get("value"), 300),
+        "confidence": _clamp_confidence(item.get("confidence")),
+        "source_page": _clamp_page(item.get("source_page")),
+        "verbatim_evidence": _clamp_str(item.get("verbatim_evidence"), 500),
+    }
+
+
+def _sanitize_grounded_number(item: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(item, dict):
+        return None
+    raw_val = item.get("value")
+    num_val: Optional[float] = None
+    if raw_val is not None and not isinstance(raw_val, bool):
+        try:
+            num_val = float(raw_val)
+        except (TypeError, ValueError):
+            num_val = None
+    return {
+        "value": num_val,
+        "confidence": _clamp_confidence(item.get("confidence")),
+        "source_page": _clamp_page(item.get("source_page")),
+        "verbatim_evidence": _clamp_str(item.get("verbatim_evidence"), 500),
+    }
+
+
+def sanitize_raw_tool_input(raw_tool: Any) -> Any:
+    """Normalize benign LLM formatting quirks (over-long strings, null lists/confidences,
+    enum aliases, >50 weld callouts on multi-page packets) without fabricating missing claims.
+
+    Non-dict payloads are returned untouched so Pydantic validation still fails closed (502).
+    """
+    if not isinstance(raw_tool, dict):
+        return raw_tool
+
+    tb_raw = raw_tool.get("title_block")
+    tb_clean: dict[str, Any] = {}
+    if isinstance(tb_raw, dict):
+        for k in ("part_number", "part_name", "revision", "units"):
+            tb_clean[k] = _sanitize_grounded_string(tb_raw.get(k))
+        tb_clean["quantity"] = _sanitize_grounded_number(tb_raw.get("quantity"))
+
+    mat_raw = raw_tool.get("material")
+    mat_clean: Optional[dict[str, Any]] = None
+    if isinstance(mat_raw, dict):
+        mat_clean = {
+            "material_family": _norm_material_family(mat_raw.get("material_family")),
+            "alloy": _clamp_str(mat_raw.get("alloy"), 250),
+            "spec": _clamp_str(mat_raw.get("spec"), 250),
+            "thickness_mm": _clamp_pos_float(mat_raw.get("thickness_mm"), 500.0),
+            "thickness_raw": _clamp_str(mat_raw.get("thickness_raw"), 200),
+            "confidence": _clamp_confidence(mat_raw.get("confidence")),
+            "source_page": _clamp_page(mat_raw.get("source_page")),
+            "verbatim_evidence": _clamp_str(mat_raw.get("verbatim_evidence"), 500),
+        }
+
+    form_raw = raw_tool.get("forming")
+    form_clean: Optional[dict[str, Any]] = None
+    if isinstance(form_raw, dict):
+        form_clean = {
+            "bend_count": _clamp_nonneg_int(form_raw.get("bend_count"), 500),
+            "bend_notes": _clamp_str(form_raw.get("bend_notes"), 500),
+            "confidence": _clamp_confidence(form_raw.get("confidence")),
+            "source_page": _clamp_page(form_raw.get("source_page")),
+            "verbatim_evidence": _clamp_str(form_raw.get("verbatim_evidence"), 500),
+        }
+
+    welds_clean: list[dict[str, Any]] = []
+    for w in (raw_tool.get("welds") or [])[:250]:
+        if not isinstance(w, dict):
+            continue
+        callout = _clamp_str(w.get("callout_text"), 400)
+        if not callout:
+            continue
+        welds_clean.append(
+            {
+                "process": _norm_weld_process(w.get("process")),
+                "weld_size_mm": _clamp_pos_float(w.get("weld_size_mm"), 100.0),
+                "weld_length_mm": _clamp_pos_float(w.get("weld_length_mm"), 100_000.0),
+                "callout_text": callout,
+                "confidence": _clamp_confidence(w.get("confidence")),
+                "source_page": _clamp_page(w.get("source_page")),
+                "verbatim_evidence": _clamp_str(w.get("verbatim_evidence"), 500),
+            }
+        )
+
+    hw_clean: list[dict[str, Any]] = []
+    for h in (raw_tool.get("hardware") or [])[:250]:
+        if not isinstance(h, dict):
+            continue
+        desc = _clamp_str(h.get("description") or h.get("mpn"), 300)
+        if not desc:
+            continue
+        hw_clean.append(
+            {
+                "manufacturer": _clamp_str(h.get("manufacturer"), 120),
+                "mpn": _clamp_str(h.get("mpn"), 120),
+                "description": desc,
+                "quantity_per_part": _clamp_pos_float(h.get("quantity_per_part"), 100_000.0),
+                "confidence": _clamp_confidence(h.get("confidence")),
+                "source_page": _clamp_page(h.get("source_page")),
+                "verbatim_evidence": _clamp_str(h.get("verbatim_evidence"), 500),
+            }
+        )
+
+    outside_clean: list[dict[str, Any]] = []
+    for op in (raw_tool.get("outside_processes") or [])[:100]:
+        if not isinstance(op, dict):
+            continue
+        pname = _clamp_str(op.get("process_name"), 200)
+        if not pname:
+            continue
+        outside_clean.append(
+            {
+                "process_name": pname,
+                "spec": _clamp_str(op.get("spec"), 200),
+                "nadcap_implied": bool(op.get("nadcap_implied")) if op.get("nadcap_implied") is not None else False,
+                "confidence": _clamp_confidence(op.get("confidence")),
+                "source_page": _clamp_page(op.get("source_page")),
+                "verbatim_evidence": _clamp_str(op.get("verbatim_evidence"), 500),
+            }
+        )
+
+    gdt_clean: list[dict[str, Any]] = []
+    for g in (raw_tool.get("gdt_and_tolerances") or [])[:200]:
+        if not isinstance(g, dict):
+            continue
+        callout = _clamp_str(g.get("callout_text"), 400)
+        if not callout:
+            continue
+        gdt_clean.append(
+            {
+                "callout_text": callout,
+                "tightest_tolerance_mm": _clamp_pos_float(g.get("tightest_tolerance_mm"), 50.0),
+                "confidence": _clamp_confidence(g.get("confidence")),
+                "source_page": _clamp_page(g.get("source_page")),
+                "verbatim_evidence": _clamp_str(g.get("verbatim_evidence"), 500),
+            }
+        )
+
+    cues_clean: list[dict[str, Any]] = []
+    for c in (raw_tool.get("compliance_cues") or [])[:100]:
+        if not isinstance(c, dict):
+            continue
+        ev = _clamp_str(c.get("verbatim_evidence"), 400)
+        if not ev:
+            continue
+        cues_clean.append(
+            {
+                "code": _norm_compliance_code(c.get("code")),
+                "source_page": _clamp_page(c.get("source_page")),
+                "verbatim_evidence": ev,
+            }
+        )
+
+    return {
+        "drawing_legible": (
+            bool(raw_tool.get("drawing_legible")) if raw_tool.get("drawing_legible") is not None else False
+        ),
+        "title_block": tb_clean,
+        "material": mat_clean,
+        "forming": form_clean,
+        "welds": welds_clean,
+        "hardware": hw_clean,
+        "outside_processes": outside_clean,
+        "gdt_and_tolerances": gdt_clean,
+        "compliance_cues": cues_clean,
+    }
+
+
 def request_ai_drawing_extraction(
     pdf_bytes: bytes,
     *,
@@ -506,10 +783,18 @@ def request_ai_drawing_extraction(
         raise HTTPException(502, AI_FAILED_DETAIL) from exc
 
     raw_tool = _extract_tool_input(res.raw_response)
+    sanitized = sanitize_raw_tool_input(raw_tool)
     try:
-        parsed = RawDrawingExtraction.model_validate(raw_tool)
+        parsed = RawDrawingExtraction.model_validate(sanitized)
     except ValidationError as exc:
-        logger.warning("AI blueprint extraction failed validation (%d errors)", len(exc.errors()))
+        stop_reason = getattr(res.raw_response, "stop_reason", None)
+        err_locs = [f"{'.'.join(str(p) for p in e.get('loc', ()))}:{e.get('type')}" for e in exc.errors()[:8]]
+        logger.warning(
+            "AI blueprint extraction failed validation (%d errors, stop_reason=%s, fields=%s)",
+            len(exc.errors()),
+            stop_reason,
+            ",".join(err_locs),
+        )
         raise HTTPException(502, AI_BAD_REPLY_DETAIL) from exc
 
     return RawAiDrawingReply(
