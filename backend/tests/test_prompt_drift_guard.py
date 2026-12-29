@@ -75,6 +75,7 @@ from app.models.user import UserRole
 from app.schemas.hank_preferences import HankPreferenceValues
 from app.services import (
     copilot_service,
+    fabrication_quote_ai_extractor,
     hank_intake_service,
     laser_nest_extraction_service,
     laser_nest_parts_ai_service,
@@ -377,6 +378,16 @@ def _hank_office() -> Dict[str, Any]:
     return capture_request(lambda: hank_intake_service._analyze_document(b"", COMPANY_ID, pages, "docx", labels, []))
 
 
+# -- fabrication_quote_drawing_extract ----------------------------------------
+def _fab_quote_drawing_extract() -> Dict[str, Any]:
+    return capture_request(
+        lambda: fabrication_quote_ai_extractor.request_ai_drawing_extraction(
+            b"%PDF-1.4 drift-guard blueprint",
+            company_id=COMPANY_ID,
+        )
+    )
+
+
 # -- copilot_chat -------------------------------------------------------------
 COPILOT_HISTORY = [
     {"role": "user", "content": "Hi Hank"},
@@ -523,6 +534,10 @@ RENDER_CASES: Dict[str, RenderCase] = {
     "hank_document_intake": RenderCase(
         variants={"pdf": _hank_pdf, "office": _hank_office},
         mutation=_mutation(hank_intake_service, "HANK_INTAKE_PROMPT"),
+    ),
+    "fabrication_quote_drawing_extract": RenderCase(
+        variants={"native_pdf": _fab_quote_drawing_extract},
+        mutation=_mutation(fabrication_quote_ai_extractor, "FABRICATION_QUOTE_DRAWING_EXTRACT_PROMPT"),
     ),
 }
 

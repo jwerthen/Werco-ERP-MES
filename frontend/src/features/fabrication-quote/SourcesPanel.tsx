@@ -4,11 +4,12 @@ import { DxfPreview } from './DxfPreview';
 import { fabricationQuoteApi } from './api';
 import { readableError } from './model';
 import { CsvHardwareImport } from './CsvHardwareImport';
+import { AiDrawingExtractCard } from './AiDrawingExtractCard';
 const StepViewer = lazy(() => import('./StepViewer'));
 import { Download, FileText, Upload } from 'lucide-react';
 import { Card, Empty, IntegerField, PartField, Section, SelectField, TextField } from './components';
 import { newEvidence, newId } from './types';
-import type { QuoteFile, QuotePlan, SourceReview } from './types';
+import type { AiDrawingApplyResponse, QuoteFile, QuotePlan, SourceReview } from './types';
 
 export const objectValue = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 export function downloadBlob(blob: Blob, name: string): void {
@@ -16,20 +17,20 @@ export function downloadBlob(blob: Blob, name: string): void {
 }
 export function downloadJson(value: unknown, name: string): void { downloadBlob(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }), name); }
 
-interface Props { quoteId?: number; files: QuoteFile[]; plan: QuotePlan; onChange: (plan: QuotePlan) => void; onUpload: (file: File, units?: string) => Promise<void>; onDownload: (file: QuoteFile) => Promise<void>; uploadEnabled: boolean; editable: boolean; busy: boolean }
-export function SourcesPanel({ quoteId, files, plan, onChange, onUpload, onDownload, uploadEnabled, editable, busy }: Props) {
+interface Props { quoteId?: number; revision?: number; hasCustomer?: boolean; files: QuoteFile[]; plan: QuotePlan; onChange: (plan: QuotePlan) => void; onUpload: (file: File, units?: string) => Promise<void>; onDownload: (file: QuoteFile) => Promise<void>; onAiExtractApplied?: (response: AiDrawingApplyResponse) => void; uploadEnabled: boolean; editable: boolean; busy: boolean }
+export function SourcesPanel({ quoteId, revision, hasCustomer = false, files, plan, onChange, onUpload, onDownload, onAiExtractApplied, uploadEnabled, editable, busy }: Props) {
   const [units, setUnits] = useState('');
   return <>
     <Section title="Source package" description="Original files, extraction findings and explicit requirement review stay with the quote.">
       <div className="fq-upload"><Upload size={24} /><div><h3>Add drawings, models and supplier evidence</h3><p>DXF, STEP, PDF and BOM files. Geometry findings need review before they become costing inputs.</p><span className="fq-hint">{!uploadEnabled ? 'Save the current draft before adding files.' : 'Each upload creates a saved revision. Review or exclude every file before approval.'}</span></div><label className={`fq-btn fq-btn-secondary ${!uploadEnabled || busy ? 'fq-disabled' : ''}`}>Choose file<input aria-label="Upload quote source file" type="file" accept=".dxf,.step,.stp,.pdf,.csv" disabled={!uploadEnabled || busy || !editable} onChange={e => { const file = e.target.files?.[0]; if (file) void onUpload(file, units || undefined); e.target.value = ''; }} /></label></div>
       <div className="fq-compact"><SelectField label="DXF units override" value={units} onChange={setUnits} options={[{ value: '', label: 'Use file declaration' }, { value: 'mm', label: 'Millimeters — reviewed override' }, { value: 'in', label: 'Inches — reviewed override' }, { value: 'cm', label: 'Centimeters — reviewed override' }, { value: 'm', label: 'Meters — reviewed override' }]} hint="Use an override only when the document's unit declaration is missing or incorrect." /></div>
       {!files.length && <Empty><FileText size={28} />No source files attached yet.</Empty>}
-      {files.map(file => <SourceCard key={file.id} file={file} quoteId={quoteId} plan={plan} onChange={onChange} editable={editable && !busy} onDownload={() => onDownload(file)} />)}
+      {files.map(file => <SourceCard key={file.id} file={file} quoteId={quoteId} revision={revision} hasCustomer={hasCustomer} canApply={uploadEnabled && editable} busy={busy} plan={plan} onChange={onChange} editable={editable && !busy} onDownload={() => onDownload(file)} onAiExtractApplied={onAiExtractApplied} />)}
     </Section>
   </>;
 }
 
-function SourceCard({ file, quoteId, plan, onChange, editable, onDownload }: { file: QuoteFile; quoteId?: number; plan: QuotePlan; onChange: (plan: QuotePlan) => void; editable: boolean; onDownload: () => Promise<void> }) {
+function SourceCard({ file, quoteId, revision, hasCustomer, canApply, busy, plan, onChange, editable, onDownload, onAiExtractApplied }: { file: QuoteFile; quoteId?: number; revision?: number; hasCustomer: boolean; canApply: boolean; busy: boolean; plan: QuotePlan; onChange: (plan: QuotePlan) => void; editable: boolean; onDownload: () => Promise<void>; onAiExtractApplied?: (response: AiDrawingApplyResponse) => void }) {
   const [pdfUrl, setPdfUrl] = useState(''); const [previewBusy, setPreviewBusy] = useState(false); const [previewError, setPreviewError] = useState('');
   const previewMounted = useRef(true);
   useEffect(() => { previewMounted.current = true; return () => { previewMounted.current = false; }; }, []);
@@ -67,7 +68,7 @@ function SourceCard({ file, quoteId, plan, onChange, editable, onDownload }: { f
   return <Card title={file.file_name}>
     <div className="fq-file-meta"><span className={`fq-pill ${verified ? 'fq-pill-green' : 'fq-pill-amber'}`}>{verified ? review.disposition === 'excluded' ? 'Excluded with reason' : 'Source reviewed' : 'Review required'}</span><span>{String(analysis.kind || 'file').toUpperCase()}</span><span>{parser.name ? `${parser.name} ${parser.version ?? ''}` : 'Analysis pending / unavailable'}</span><button type="button" className="fq-text-button" onClick={() => void onDownload()}><Download size={14} />Original file</button></div>
     <div className="fq-hash" title={file.sha256}>SHA-256 {file.sha256}</div>
-    {(analysis.kind === 'pdf' || file.file_name.toLowerCase().endsWith('.pdf')) && <div className="fq-drawing-review">{pdfUrl ? <><button type="button" className="fq-text-button" onClick={() => setPdfUrl('')}>Close drawing</button><PdfPreview url={pdfUrl} fileName={file.file_name} title={`Drawing review: ${file.file_name}`} /></> : <button type="button" className="fq-btn fq-btn-secondary" disabled={previewBusy || !quoteId} onClick={() => void openPdf()}>{previewBusy ? 'Loading drawing…' : 'Open drawing for review'}</button>}{previewError && <div className="fq-alert" role="alert">{previewError}</div>}</div>}
+    {(analysis.kind === 'pdf' || file.file_name.toLowerCase().endsWith('.pdf')) && <div className="fq-drawing-review">{pdfUrl ? <><button type="button" className="fq-text-button" onClick={() => setPdfUrl('')}>Close drawing</button><PdfPreview url={pdfUrl} fileName={file.file_name} title={`Drawing review: ${file.file_name}`} /></> : <button type="button" className="fq-btn fq-btn-secondary" disabled={previewBusy || !quoteId} onClick={() => void openPdf()}>{previewBusy ? 'Loading drawing…' : 'Open drawing for review'}</button>}{previewError && <div className="fq-alert" role="alert">{previewError}</div>}{quoteId && <AiDrawingExtractCard quoteId={quoteId} fileId={file.id} fileName={file.file_name} revision={revision} hasCustomer={hasCustomer} editable={editable} canApply={canApply} busy={busy} onApplied={onAiExtractApplied} />}</div>}
     {Array.isArray(geometry.meshes) && geometry.meshes.length > 0 && <Suspense fallback={<p role="status">Loading 3D inspection…</p>}><StepViewer geometry={geometry} /></Suspense>}
     {analysis.kind === 'dxf' && <DxfPreview geometry={geometry} />}
     {issues.length > 0 && <ul className="fq-findings">{issues.map((issue, i) => <li key={i}><strong>{String(issue.code || 'Finding').replace(/_/g, ' ')}</strong><span>{String(issue.message || '')}</span></li>)}</ul>}
