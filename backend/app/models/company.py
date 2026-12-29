@@ -36,6 +36,11 @@ class Company(Base):
     # ``PUT /companies/me/floor-pin-policy`` (Admin, never an API token, required audit).
     require_floor_pin = Column(Boolean, nullable=False, default=False, server_default="false")
 
+    # Shop-floor AS9100D hard interlocks (migration 163_floor_interlocks_raw_labor):
+    # Both default OFF so existing tenants keep warn-and-record posture until explicitly enabled.
+    enforce_qualification_interlock = Column(Boolean, nullable=False, default=False, server_default="false")
+    enforce_calibration_interlock = Column(Boolean, nullable=False, default=False, server_default="false")
+
     # Hierarchy: parent company (e.g., Werco) -> subsidiaries
     parent_company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
 

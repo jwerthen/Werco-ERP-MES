@@ -8168,6 +8168,30 @@ class ApiService {
   }): Promise<import('../components/onboarding/firstDayChecklist').FirstDayChecklistState> {
     return (await this.api.put('/shop-floor/first-shift-checklist', payload)).data;
   }
+
+  async getShopFloorInterlockPolicy(): Promise<import('../types/shopFloorInterlocks').ShopFloorInterlockPolicy> {
+    return (await this.api.get('/shop-floor/interlock-policy')).data;
+  }
+
+  async updateShopFloorInterlockPolicy(payload: {
+    enforce_qualification_interlock: boolean;
+    enforce_calibration_interlock: boolean;
+  }): Promise<import('../types/shopFloorInterlocks').ShopFloorInterlockPolicy> {
+    return (await this.api.put('/shop-floor/interlock-policy', payload)).data;
+  }
+
+  async getRawVsAdjustedLaborIntegrity(
+    days = 30
+  ): Promise<import('../types/shopFloorInterlocks').LaborIntegrityReport> {
+    return (await this.api.get('/shop-floor/labor-integrity', { params: { days } })).data;
+  }
+
+  async getEquipmentOotImpact(
+    equipmentId: number,
+    params?: { window_start?: string; window_end?: string }
+  ): Promise<import('../types/shopFloorInterlocks').OotImpactReport> {
+    return (await this.api.get(`/calibration/equipment/${equipmentId}/oot-impact`, { params })).data;
+  }
 }
 
 export const api = new ApiService();

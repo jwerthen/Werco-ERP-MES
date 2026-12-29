@@ -21362,3 +21362,20 @@ live as a read-only evidence resolver, and no current screen calls it.
 | POST | `/scheduling/workload-control/release-recommended` | Release selected DRAFT pre-shop pool work orders through Werco's canonical `bulk_release_work_orders` pipeline (savepoint-isolated, audited, realtime broadcasts) | Supervisor / Manager / Admin |
 | GET | `/scheduling/dispatch-ranking` | Rank live queued operations per work center using ATC, COVERT, or EDD and simulate weighted tardiness reduction vs. current dispatch order | Authenticated |
 | POST | `/scheduling/dispatch-ranking/apply` | Apply computed ATC/COVERT/EDD `run_order` onto a work center under `acquire_dispatch_order_lock`, preserving work-order plan precedence and advisory-only posture | Supervisor / Manager / Admin |
+
+---
+
+## Shop-Floor Interlocks, Raw Labor Integrity & AS9100D OOT Impact
+
+Company-opt-in server-side hard interlocks (default `false`) block floor clock-in and
+operation start with HTTP 403 (`qualification_interlock_blocked` / `calibration_interlock_blocked`)
+plus a tamper-evident `SHOP_FLOOR_INTERLOCK_BLOCKED` audit entry before any database mutation.
+Floor punches also stamp immutable `raw_clock_in` / `raw_clock_out` columns on `time_entries`
+so supervisor payroll adjustments never overwrite original floor timestamps.
+
+| Method and path | Contract |
+|---|---|
+| `GET /shop-floor/interlock-policy` | Read the company's `enforce_qualification_interlock` and `enforce_calibration_interlock` flags. |
+| `PUT /shop-floor/interlock-policy` | Interactive Admin/Manager/Quality only (standing API tokens return 403); updates the two boolean interlock flags with required audit logging. |
+| `GET /shop-floor/labor-integrity?days=30` | Compare immutable `raw_clock_in`/`raw_clock_out` punches against effective timestamps (`adjusted_rate_pct`, `total_abs_drift_hours`, `large_drift_entries` >= 15 min) and report scrap-reason coding completeness. |
+| `GET /calibration/equipment/{equipment_id}/oot-impact` | AS9100D Out-of-Tolerance impact analysis: traces direct `OperationStepRecord` measurements and work-center station exposure since the last passing calibration (optional `window_start`/`window_end` overrides), listing affected work orders, customers, lots, serials, and NCR coverage %. |
