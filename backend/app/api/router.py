@@ -84,6 +84,7 @@ from app.api.endpoints import (
     shipping,
     shop_floor,
     shop_floor_change_suggestions,
+    shop_floor_interlocks,
     spc,
     stock_piece,
     supplier_scorecards,
@@ -159,6 +160,7 @@ api_router.include_router(work_order_blockers.router, prefix="/work-order-blocke
 # this table, and "use template" only ever asks the duplicate service for a new DRAFT.
 api_router.include_router(work_order_templates.router, prefix="/work-order-templates", tags=["Work Order Templates"])
 api_router.include_router(shop_floor.router, prefix="/shop-floor", tags=["Shop Floor"])
+api_router.include_router(shop_floor_interlocks.shop_floor_router, prefix="/shop-floor", tags=["Shop Floor"])
 # One-tap Andon raise/list under /shop-floor so a badge-minted kiosk token can call it.
 api_router.include_router(andon.router, prefix="/shop-floor", tags=["Shop Floor"])
 # PR 5a: the kiosk's floor-suggestion door into the part change log. Under /shop-floor so the crew
@@ -193,6 +195,7 @@ api_router.include_router(users.router, prefix="/users", tags=["Users"])
 api_router.include_router(api_tokens.router, prefix="/api-tokens", tags=["API Tokens"])
 api_router.include_router(customers.router, prefix="/customers", tags=["Customers"])
 api_router.include_router(calibration.router, prefix="/calibration", tags=["Calibration"])
+api_router.include_router(shop_floor_interlocks.calibration_router, prefix="/calibration", tags=["Calibration"])
 api_router.include_router(scanner.router, prefix="/scanner", tags=["Scanner"])
 api_router.include_router(traceability.router, prefix="/traceability", tags=["Traceability"])
 api_router.include_router(audit.router, prefix="/audit", tags=["Audit"])

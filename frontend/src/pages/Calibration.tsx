@@ -15,7 +15,10 @@ import {
   CheckCircleIcon,
   ClockIcon,
   XMarkIcon as XCircleIcon,
+  ShieldCheckIcon,
 } from '@heroicons/react/24/outline';
+import OotImpactModal from '../components/calibration/OotImpactModal';
+import InterlockPolicyModal from '../components/calibration/InterlockPolicyModal';
 
 interface Equipment {
   id: number;
@@ -91,6 +94,8 @@ export default function Calibration() {
   const [loadError, setLoadError] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [showCalibrationModal, setShowCalibrationModal] = useState(false);
+  const [showInterlockModal, setShowInterlockModal] = useState(false);
+  const [ootEquipment, setOotEquipment] = useState<Equipment | null>(null);
   const [editingEquipment, setEditingEquipment] = useState<Equipment | null>(null);
   const [selectedEquipmentId, setSelectedEquipmentId] = useState<number | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>(() =>
@@ -401,6 +406,16 @@ export default function Calibration() {
           <button
             onClick={e => {
               e.stopPropagation();
+              setOotEquipment(eq);
+            }}
+            className="text-amber-400 hover:text-amber-300 text-sm font-medium"
+            title="AS9100D Out-of-Tolerance Impact"
+          >
+            OOT Impact
+          </button>
+          <button
+            onClick={e => {
+              e.stopPropagation();
               handleEdit(eq);
             }}
             className="text-slate-500 hover:text-slate-400 text-sm"
@@ -449,6 +464,12 @@ export default function Calibration() {
             <WrenchIcon className="h-4 w-4" />
             Record
           </button>
+          <button
+            onClick={() => setOotEquipment(eq)}
+            className="text-sm font-medium text-amber-400 hover:text-amber-300"
+          >
+            OOT Impact
+          </button>
           <button onClick={() => handleEdit(eq)} className="text-sm text-slate-300 hover:text-slate-100">
             Edit
           </button>
@@ -462,19 +483,29 @@ export default function Calibration() {
       <PageHeader
         title="Calibration Tracking"
         actions={
-          <Button
-            variant={!loading && !loadError && equipment.length === 0 ? 'secondary' : 'primary'}
-            onClick={() => {
-              resetForm();
-              setShowModal(true);
-            }}
-            className={
-              !loading && !loadError && equipment.length === 0 ? 'btn-outline flex items-center' : 'flex items-center'
-            }
-          >
-            <PlusIcon className="h-5 w-5 mr-2" />
-            Add Equipment
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => setShowInterlockModal(true)}
+              className="flex items-center"
+            >
+              <ShieldCheckIcon className="h-5 w-5 mr-1.5" />
+              Floor Interlocks
+            </Button>
+            <Button
+              variant={!loading && !loadError && equipment.length === 0 ? 'secondary' : 'primary'}
+              onClick={() => {
+                resetForm();
+                setShowModal(true);
+              }}
+              className={
+                !loading && !loadError && equipment.length === 0 ? 'btn-outline flex items-center' : 'flex items-center'
+              }
+            >
+              <PlusIcon className="h-5 w-5 mr-2" />
+              Add Equipment
+            </Button>
+          </div>
         }
       />
 
@@ -872,6 +903,9 @@ export default function Calibration() {
           </p>
         )}
       </Modal>
+
+      <OotImpactModal equipment={ootEquipment} onClose={() => setOotEquipment(null)} />
+      <InterlockPolicyModal isOpen={showInterlockModal} onClose={() => setShowInterlockModal(false)} />
     </div>
   );
 }

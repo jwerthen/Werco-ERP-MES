@@ -126,6 +126,11 @@ class TimeEntry(Base, TenantMixin):
     entry_type = Column(SQLEnum(TimeEntryType), default=TimeEntryType.RUN)
     clock_in = Column(DateTime, nullable=False)
     clock_out = Column(DateTime, nullable=True)
+    # Immutable original floor punch timestamps (migration 163_floor_interlocks_raw_labor):
+    # Stamped once on initial clock-in / first close and never overwritten by supervisor edits
+    # so quoting calibration and labor-integrity analytics retain raw vs. adjusted truth.
+    raw_clock_in = Column(DateTime, nullable=True)
+    raw_clock_out = Column(DateTime, nullable=True)
     duration_hours = Column(Float, nullable=True)  # Calculated on clock_out
 
     # Production tracking

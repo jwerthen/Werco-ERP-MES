@@ -21344,3 +21344,18 @@ The resolver itself makes no calculation or write. Its only in-app consumer was 
 retired Material Nesting estimator, whose project18 saves and saved-run calculations were
 removed with every `/quote-nesting/*` route in `3e17456e` (2026-09-16); the route remains
 live as a read-only evidence resolver, and no current screen calls it.
+
+## Shop-Floor Interlocks, Raw Labor Integrity & AS9100D OOT Impact
+
+Company-opt-in server-side hard interlocks (default `false`) block floor clock-in and
+operation start with HTTP 403 (`qualification_interlock_blocked` / `calibration_interlock_blocked`)
+plus a tamper-evident `SHOP_FLOOR_INTERLOCK_BLOCKED` audit entry before any database mutation.
+Floor punches also stamp immutable `raw_clock_in` / `raw_clock_out` columns on `time_entries`
+so supervisor payroll adjustments never overwrite original floor timestamps.
+
+| Method and path | Contract |
+|---|---|
+| `GET /shop-floor/interlock-policy` | Read the company's `enforce_qualification_interlock` and `enforce_calibration_interlock` flags. |
+| `PUT /shop-floor/interlock-policy` | Interactive Admin/Manager/Quality only (standing API tokens return 403); updates the two boolean interlock flags with required audit logging. |
+| `GET /shop-floor/labor-integrity?days=30` | Compare immutable `raw_clock_in`/`raw_clock_out` punches against effective timestamps (`adjusted_rate_pct`, `total_abs_drift_hours`, `large_drift_entries` >= 15 min) and report scrap-reason coding completeness. |
+| `GET /calibration/equipment/{equipment_id}/oot-impact` | AS9100D Out-of-Tolerance impact analysis: traces direct `OperationStepRecord` measurements and work-center station exposure since the last passing calibration (optional `window_start`/`window_end` overrides), listing affected work orders, customers, lots, serials, and NCR coverage %. |

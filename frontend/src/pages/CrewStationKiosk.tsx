@@ -35,6 +35,7 @@ import {
   SignalSlashIcon,
 } from '@heroicons/react/24/solid';
 import * as kioskClient from '../services/kioskStationClient';
+import GloveModeToggle, { useKioskGloveMode } from '../components/kiosk/GloveModeToggle';
 import HelpButton from '../components/help/HelpButton';
 import { useProductionReportRequest } from '../components/kiosk/useProductionReportRequest';
 import { isTerminalProductionRefusal } from '../components/kiosk/productionRecovery';
@@ -361,6 +362,7 @@ export default function CrewStationKiosk() {
   // Renders outside Layout, so the tab title is set here; keep the screen awake.
   usePageTitle('Crew Station · Werco ERP');
   useWakeLock();
+  const [gloveMode, toggleGloveMode] = useKioskGloveMode();
 
   const location = useLocation();
   const stationId = getKioskStationId(location.search);
@@ -1709,7 +1711,7 @@ export default function CrewStationKiosk() {
 
   return (
     <div
-      className={`fd-scope-kiosk flex flex-col bg-fd-canvas ${
+      className={`fd-scope-kiosk ${gloveMode ? 'kiosk-glove-mode ' : ''}flex flex-col bg-fd-canvas ${
         view.name === 'job' || view.name === 'productionQty'
           ? 'h-dvh overflow-hidden'
           : 'min-h-screen'
@@ -1775,6 +1777,7 @@ export default function CrewStationKiosk() {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <GloveModeToggle enabled={gloveMode} onToggle={toggleGloveMode} compact />
             <HelpButton compact guideId="refusals" />
             {view.name === 'board' && (
               <button type="button" disabled={workstationChangeBlocked}

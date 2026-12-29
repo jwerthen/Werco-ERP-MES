@@ -232,6 +232,7 @@ from app.services.shop_floor_commands import (
     hold_operation_command,
     report_production_command,
 )
+from app.services.shop_floor_interlock_service import enforce_start_interlocks_if_enabled
 from app.services.storage_service import is_s3_ref, open_ref_stream, ref_exists
 from app.services.wallboard_service import (
     LABOR_ENTRY_TYPES,
@@ -1970,6 +1971,18 @@ def clock_in(
     # disallowed 'import' 422s without touching the operation/WO.
     recorded_source = _resolve_labor_source(current_user, clock_in_data.source)
 
+    # Wave 2 #1: Optional hard qualification & calibration interlocks (default OFF).
+    # Evaluated BEFORE mutating operation/WO/TimeEntry so blocked starts leave zero dirty rows.
+    enforce_start_interlocks_if_enabled(
+        db,
+        company_id=company_id,
+        user=current_user,
+        operation=operation,
+        work_center_id=operation.work_center_id,
+        audit=audit,
+        source="clock_in",
+    )
+
     # Update operation status
     if operation.status in [OperationStatus.PENDING, OperationStatus.READY]:
         operation.status = OperationStatus.IN_PROGRESS
@@ -1982,14 +1995,16 @@ def clock_in(
         work_order.status = WorkOrderStatus.IN_PROGRESS
         work_order.actual_start = datetime.utcnow()
 
-    # Create time entry
+    # Create time entry (stamp immutable raw_clock_in alongside effective clock_in)
+    punch_now = datetime.utcnow()
     time_entry = TimeEntry(
         user_id=current_user.id,
         work_order_id=clock_in_data.work_order_id,
         operation_id=clock_in_data.operation_id,
         work_center_id=clock_in_data.work_center_id,
         entry_type=clock_in_data.entry_type,
-        clock_in=datetime.utcnow(),
+        clock_in=punch_now,
+        raw_clock_in=punch_now,
         notes=clock_in_data.notes,
         # A0.1 adoption telemetry: resolved channel (client value, kiosk-forced for a
         # kiosk token, or NULL -- never guessed).
@@ -2302,7 +2317,10 @@ def clock_out(
             raise HTTPException(status_code=400, detail="Quantity produced exceeds quantity ordered")
 
     # Update time entry
-    time_entry.clock_out = datetime.utcnow()
+    close_now = datetime.utcnow()
+    time_entry.clock_out = close_now
+    if time_entry.raw_clock_out is None:
+        time_entry.raw_clock_out = close_now
     time_entry.clock_out_source = "operator"  # TimeEntryClockOutSource.OPERATOR (provenance)
     time_entry.duration_hours = (time_entry.clock_out - time_entry.clock_in).total_seconds() / 3600
     time_entry.quantity_produced = float(time_entry.quantity_produced or 0) + float(
@@ -4770,6 +4788,18 @@ def start_operation(
     if operation_blocked_by_predecessors(db, operation):
         raise HTTPException(status_code=400, detail=MSG_PREDECESSORS_INCOMPLETE)
 
+    # Wave 2 #1: Optional hard qualification & calibration interlocks (default OFF).
+    # Evaluated BEFORE mutating operation/WO/TimeEntry so blocked starts leave zero dirty rows.
+    enforce_start_interlocks_if_enabled(
+        db,
+        company_id=company_id,
+        user=current_user,
+        operation=operation,
+        work_center_id=operation.work_center_id,
+        audit=audit,
+        source="start_operation",
+    )
+
     # Update operation
     operation.status = OperationStatus.IN_PROGRESS
     operation.actual_start = datetime.utcnow()
@@ -4800,13 +4830,15 @@ def start_operation(
 
     time_entry = None
     if not existing_entry:
+        start_punch_now = datetime.utcnow()
         time_entry = TimeEntry(
             user_id=current_user.id,
             work_order_id=work_order.id,
             operation_id=operation_id,
             work_center_id=operation.work_center_id,
             entry_type=TimeEntryType.RUN,
-            clock_in=datetime.utcnow(),
+            clock_in=start_punch_now,
+            raw_clock_in=start_punch_now,
             company_id=company_id,
         )
         db.add(time_entry)
@@ -5592,6 +5624,8 @@ def complete_operation(
     now = datetime.utcnow()
     for entry in open_entries:
         entry.clock_out = now
+        if entry.raw_clock_out is None:
+            entry.raw_clock_out = now
         entry.clock_out_source = "operation_complete"  # TimeEntryClockOutSource (provenance)
         if entry.clock_in:
             entry.duration_hours = (now - entry.clock_in).total_seconds() / 3600.0

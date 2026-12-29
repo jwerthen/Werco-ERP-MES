@@ -60,6 +60,7 @@ import { VerifyChangeOnWorkOrderDialog } from '../components/parts/changeLog/Ver
 import { canVerifyPartChange } from '../utils/recordWriteAccess';
 import type { FloorChangeFlag } from '../types/partChange';
 import DispatchNoticeBanner from '../components/kiosk/DispatchNoticeBanner';
+import GloveModeToggle, { useKioskGloveMode } from '../components/kiosk/GloveModeToggle';
 import HelpButton from '../components/help/HelpButton';
 import ClockPromptBanner from '../components/kiosk/ClockPromptBanner';
 import KioskChoiceDialog from '../components/kiosk/KioskChoiceDialog';
@@ -265,6 +266,7 @@ export default function OperatorKiosk() {
   // Renders outside Layout, so the tab title is set here; keep the screen awake.
   usePageTitle('Operator Kiosk · Werco ERP');
   useWakeLock();
+  const [gloveMode, toggleGloveMode] = useKioskGloveMode();
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -1482,7 +1484,9 @@ export default function OperatorKiosk() {
 
   // --- Authenticated kiosk ----------------------------------------------------
   return (
-    <div className="fd-scope-kiosk flex min-h-screen flex-col bg-fd-canvas [background-image:linear-gradient(rgba(36,48,68,0.18)_1px,transparent_1px),linear-gradient(90deg,rgba(36,48,68,0.18)_1px,transparent_1px)] [background-size:28px_28px]">
+    <div
+      className={`fd-scope-kiosk ${gloveMode ? 'kiosk-glove-mode ' : ''}flex min-h-screen flex-col bg-fd-canvas [background-image:linear-gradient(rgba(36,48,68,0.18)_1px,transparent_1px),linear-gradient(90deg,rgba(36,48,68,0.18)_1px,transparent_1px)] [background-size:28px_28px]`}
+    >
       {/* Top bar — all signed-in views except the doc viewer (which brings its own) */}
       {showChrome && (
         <header
@@ -1522,6 +1526,7 @@ export default function OperatorKiosk() {
             {online ? 'Online' : 'Offline'}
           </span>
           <div className="flex-1" />
+          <GloveModeToggle enabled={gloveMode} onToggle={toggleGloveMode} compact />
           <HelpButton compact guideId="refusals" />
           <span className="font-mono text-[13px] tabular-nums text-fd-ink">
             {formatCentralTime(correctedNowMs, CLOCK_OPTIONS)}

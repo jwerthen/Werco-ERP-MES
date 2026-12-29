@@ -130,6 +130,34 @@
 }
 
 /* ============================================
+   KIOSK GLOVE MODE (Industrial Ergonomics — ~20 mm / 76px targets)
+   Enlarges shop-floor action controls and hit targets when operators wear
+   work gloves on tablets/touch terminals, persisted per device via localStorage.
+   Header utility pills marked `data-glove-exempt="true"` stay compact.
+   ============================================ */
+.fd-scope-kiosk.kiosk-glove-mode button:not([data-glove-exempt="true"]),
+.fd-scope-kiosk.kiosk-glove-mode [role="button"]:not([data-glove-exempt="true"]),
+.fd-scope-kiosk.kiosk-glove-mode a[role="button"]:not([data-glove-exempt="true"]) {
+  min-height: 76px;
+  min-width: 76px;
+  padding-left: 1.25rem;
+  padding-right: 1.25rem;
+  font-size: 1.05rem;
+}
+
+.fd-scope-kiosk.kiosk-glove-mode input:not([type="checkbox"]):not([type="radio"]),
+.fd-scope-kiosk.kiosk-glove-mode select {
+  min-height: 64px;
+  font-size: 1.125rem;
+}
+
+.fd-scope-kiosk.kiosk-glove-mode input[type="checkbox"],
+.fd-scope-kiosk.kiosk-glove-mode input[type="radio"] {
+  width: 28px;
+  height: 28px;
+}
+
+/* ============================================
    CUSTOM ANIMATIONS
    ============================================ */
 
