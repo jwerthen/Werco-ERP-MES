@@ -383,7 +383,10 @@ describe('MachineStatusPanel', () => {
     const second = screen.getByRole('button', { name: 'Open nest PDF for CNC# 4102' });
     // The machine name is a stretched link over the tile. The CNC button sits above it
     // (relative z-10) so this click opens the PDF and leaves the tile's links in place.
-    expect(second).toHaveClass('relative', 'z-10');
+    // The hit area stays on the button box: an expanded overlay would cover the
+    // work-order link and a wrapped CNC button on the previous line.
+    expect(second).toHaveClass('relative', 'z-10', 'max-w-full', 'break-words');
+    expect(second.className).not.toMatch(/after:-inset/);
     fireEvent.click(second);
 
     const dialog = await screen.findByRole('dialog', { name: 'Preview CNC# 4102' });
@@ -439,6 +442,43 @@ describe('MachineStatusPanel', () => {
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(cnc).toHaveFocus();
+  });
+
+  it('keeps a long nest file name fully readable on the CNC button', () => {
+    const longFile = 'LASER-NEST-PROGRAM-06779-REV-B-FULL-SHEET.nc';
+    const base = heartbeat().active_assignments[0];
+    renderWithDashboardContext(
+      <MachineStatusPanel
+        data={heartbeat({
+          work_centers: [center(1, 'Laser 1', { type: 'laser', active_operations: 1, active_people_count: 1 })],
+          active_assignments: [
+            {
+              ...base,
+              work_center: { id: 1, code: 'LSR-1', name: 'Laser 1', status: 'in_use', type: 'laser' },
+              operation: {
+                id: 901,
+                name: 'Laser Cut',
+                status: 'in_progress',
+                quantity_ordered: 2,
+                quantity_complete: 0,
+                laser_nest: {
+                  id: 77,
+                  nest_name: 'Sheet A',
+                  cnc_number: null,
+                  cnc_file_name: longFile,
+                  revision: 'A',
+                },
+              },
+            },
+          ],
+        })}
+      />
+    );
+
+    const button = screen.getByRole('button', { name: `Open nest PDF for ${longFile}` });
+    expect(button).toHaveTextContent(longFile);
+    expect(button).toHaveClass('max-w-full', 'break-words', 'whitespace-normal');
+    expect(button).not.toHaveClass('truncate');
   });
 
   it('renders machine names as plain text when neither Dispatch nor Scheduling can be opened', () => {

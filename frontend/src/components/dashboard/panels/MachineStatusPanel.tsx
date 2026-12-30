@@ -191,8 +191,11 @@ function nestLineText(segments: NestLineSegment[]): string {
   return segments.map(segment => (segment.kind === 'cnc' ? segment.label : segment.text)).join(' · ');
 }
 
+// The hit area is the button box itself. An expanded invisible overlay would
+// cover the work-order link above and a wrapped CNC button on the line before.
+// Long file or nest names wrap inside the tile so the whole label stays readable.
 const CNC_BUTTON_CLASS =
-  "relative z-10 inline-flex min-h-8 items-center rounded-sm font-mono text-fd-blue underline decoration-fd-blue/70 underline-offset-2 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue after:absolute after:-inset-x-1 after:-inset-y-2 after:content-['']";
+  'relative z-10 inline-block max-w-full min-h-8 whitespace-normal break-words rounded-sm px-0.5 py-1 text-left font-mono text-fd-blue underline decoration-fd-blue/70 underline-offset-2 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue [@media(pointer:fine)]:min-h-0 [@media(pointer:fine)]:py-0';
 
 function NestCncButton({
   nestId,
