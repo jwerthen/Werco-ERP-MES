@@ -134,6 +134,18 @@ describe('LaserNestCutList', () => {
     expect(within(screen.getByTestId(`nest-row-${f.ready.nest.id}`)).getByText('No PDF')).toBeInTheDocument();
   });
 
+  it('opens the same nest PDF from the CNC number, and leaves a nest with no PDF as plain text', () => {
+    const f = fixture();
+    const { onViewPdf } = renderList(f.all);
+    const cnc = screen.getByRole('button', { name: 'Open nest PDF for CNC# C1' });
+    expect(cnc).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(cnc).toHaveTextContent('C1');
+    fireEvent.click(cnc);
+    expect(onViewPdf).toHaveBeenCalledWith(f.cutting.nest.id);
+    expect(screen.queryByRole('button', { name: 'Open nest PDF for CNC# R1' })).not.toBeInTheDocument();
+    expect(within(screen.getByTestId(`nest-row-${f.ready.nest.id}`)).getByText('R1')).toBeInTheDocument();
+  });
+
   it('reveals the existing actions under a row with More', () => {
     const f = fixture();
     const { renderActions } = renderList(f.all);

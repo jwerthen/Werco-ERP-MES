@@ -4,9 +4,11 @@
  * failed states rendering inside the section.
  */
 import React from 'react';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router-dom';
 import { readySource, renderWithDashboardContext } from '../../../test-utils/dashboardWidgets';
+import api from '../../../services/api';
 import type { DashboardData } from '../../../types';
 import type { ActiveDowntimeEvent, CapacityHeatmapResponse } from '../../../types/dashboardWidgetData';
 import type { WallboardResponse } from '../../../types/wallboard';
@@ -15,6 +17,20 @@ import { EMPTY_SOURCE_STATE } from '../widgetTypes';
 import { LATE_JOBS_ROW_LIMIT, LateJobsPanel } from './LateJobsPanel';
 import { MachineLoadPanel } from './MachineLoadPanel';
 import { MachineStatusPanel } from './MachineStatusPanel';
+
+jest.mock('../../../services/api', () => ({
+  __esModule: true,
+  default: { fetchLaserNestDocument: jest.fn() },
+}));
+
+jest.mock('../../ui/InlinePdfViewer', () => ({
+  __esModule: true,
+  default: ({ url, title }: { url: string; title: string }) => (
+    <div data-testid="inline-pdf-viewer" data-pdf-url={url} aria-label={title} />
+  ),
+}));
+
+const mockApi = api as jest.Mocked<typeof api>;
 import { TodaysOutputPanel } from './TodaysOutputPanel';
 
 const center = (id: number, name: string, overrides: Partial<DashboardData['work_centers'][number]> = {}) => ({
@@ -116,6 +132,10 @@ const wallboard = (overrides: Partial<WallboardResponse> = {}): WallboardRespons
 });
 
 describe('MachineStatusPanel', () => {
+  beforeEach(() => {
+    mockApi.fetchLaserNestDocument.mockReset();
+  });
+
   it('classifies down before running before blocked before idle', () => {
     renderWithDashboardContext(<MachineStatusPanel data={heartbeat()} />, {
       sources: { downtime: readySource([downtimeEvent(1)]), wallboard: readySource(wallboard()) },
@@ -146,7 +166,12 @@ describe('MachineStatusPanel', () => {
         data={heartbeat({
           work_centers: [
             center(1, 'Laser 1', { type: 'laser', active_operations: 2, active_people_count: 5, queued_operations: 1 }),
-            center(2, 'Brake 1', { type: 'press_brake', active_operations: 1, active_people_count: 1, queued_operations: 0 }),
+            center(2, 'Brake 1', {
+              type: 'press_brake',
+              active_operations: 1,
+              active_people_count: 1,
+              queued_operations: 0,
+            }),
           ],
           active_assignments: [
             {
@@ -278,15 +303,142 @@ describe('MachineStatusPanel', () => {
     const nestLine = 'CNC# 4101 · Rev B · Bracket sheet · CNC# 4102';
 
     expect(laser).toHaveTextContent('WO-501 · Pat A. +2');
-    expect(within(laser).getByText(nestLine)).toBeInTheDocument();
-    expect(within(laser).getByText(nestLine)).not.toHaveClass('truncate');
-    expect(within(laser).getByText(/WO-501/).closest('p')).toHaveClass('truncate');
-    expect(within(laser).getByText(/WO-501/).closest('p')).not.toHaveTextContent('CNC#');
+    const nestLineEl = within(laser).getByText((_, node) => node?.tagName === 'P' && node.textContent === nestLine);
+    expect(nestLineEl).toBeInTheDocument();
+    expect(nestLineEl).not.toHaveClass('truncate');
+    expect(
+      within(laser)
+        .getByText(/WO-501/)
+        .closest('p')
+    ).toHaveClass('truncate');
+    expect(
+      within(laser)
+        .getByText(/WO-501/)
+        .closest('p')
+    ).not.toHaveTextContent('CNC#');
     expect(laser).toHaveTextContent('0/2');
     expect(brake).toHaveTextContent('WO-220 · Riley C.');
     expect(brake).toHaveTextContent('4/10');
     expect(brake).not.toHaveTextContent('CNC#');
     expect(brake).not.toHaveTextContent('Turn');
+  });
+
+  it('opens the clicked nest PDF from its CNC number and loads nothing before that click', async () => {
+    mockApi.fetchLaserNestDocument.mockResolvedValue('blob:nest-4102');
+    const base = heartbeat().active_assignments[0];
+    const laserCenter = { id: 1, code: 'LSR-1', name: 'Laser 1', status: 'in_use', type: 'laser' };
+    renderWithDashboardContext(
+      <MachineStatusPanel
+        data={heartbeat({
+          work_centers: [center(1, 'Laser 1', { type: 'laser', active_operations: 2, active_people_count: 2 })],
+          active_assignments: [
+            {
+              ...base,
+              time_entry_id: 11,
+              user: { ...base.user, display_name: 'Pat A.', name: 'Pat Alvarez' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501', quantity_ordered: 18 },
+              work_center: laserCenter,
+              operation: {
+                id: 901,
+                name: 'Laser Cut - Bracket sheet',
+                status: 'in_progress',
+                quantity_ordered: 2,
+                quantity_complete: 0,
+                laser_nest: {
+                  id: 41,
+                  nest_name: 'Bracket sheet',
+                  cnc_number: '4101',
+                  cnc_file_name: '4101.nc',
+                  revision: 'B',
+                },
+              },
+            },
+            {
+              ...base,
+              time_entry_id: 12,
+              user: { ...base.user, id: 6, display_name: 'Sam O.', name: 'Sam Ortiz' },
+              work_order: { ...base.work_order, id: 501, work_order_number: 'WO-501' },
+              work_center: laserCenter,
+              operation: {
+                id: 902,
+                name: 'Laser Cut - 4102',
+                status: 'in_progress',
+                quantity_ordered: 4,
+                quantity_complete: 1,
+                laser_nest: {
+                  id: 42,
+                  nest_name: '4102',
+                  cnc_number: '4102',
+                  cnc_file_name: '4102.nc',
+                  revision: 'A',
+                },
+              },
+            },
+          ],
+        })}
+      />
+    );
+
+    expect(mockApi.fetchLaserNestDocument).not.toHaveBeenCalled();
+    const second = screen.getByRole('button', { name: 'Open nest PDF for CNC# 4102' });
+    // The machine name is a stretched link over the tile. The CNC button sits above it
+    // (relative z-10) so this click opens the PDF and leaves the tile's links in place.
+    expect(second).toHaveClass('relative', 'z-10');
+    fireEvent.click(second);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Preview CNC# 4102' });
+    await waitFor(() => expect(mockApi.fetchLaserNestDocument).toHaveBeenCalledWith(42));
+    expect(mockApi.fetchLaserNestDocument).toHaveBeenCalledTimes(1);
+    expect(mockApi.fetchLaserNestDocument).not.toHaveBeenCalledWith(41);
+    expect(screen.getByRole('link', { name: 'Laser 1' })).toHaveAttribute('href', '/dispatch?view=machines&machine=1');
+    expect(screen.getByRole('link', { name: 'WO-501' })).toHaveAttribute('href', '/work-orders/501');
+    expect(await within(dialog).findByTestId('inline-pdf-viewer')).toHaveAttribute('data-pdf-url', 'blob:nest-4102');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close preview' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Open nest PDF for CNC# 4102' })).toBeInTheDocument();
+  });
+
+  it('opens the nest PDF from the keyboard and reports a missing PDF instead of an empty viewer', async () => {
+    const user = userEvent.setup();
+    mockApi.fetchLaserNestDocument.mockRejectedValue({ response: { status: 404 } });
+    const base = heartbeat().active_assignments[0];
+    renderWithDashboardContext(
+      <MachineStatusPanel
+        data={heartbeat({
+          work_centers: [center(1, 'Laser 1', { type: 'laser', active_operations: 1, active_people_count: 1 })],
+          active_assignments: [
+            {
+              ...base,
+              work_center: { id: 1, code: 'LSR-1', name: 'Laser 1', status: 'in_use', type: 'laser' },
+              operation: {
+                id: 901,
+                name: 'Laser Cut - 08001',
+                status: 'in_progress',
+                quantity_ordered: 2,
+                quantity_complete: 0,
+                laser_nest: {
+                  id: 80,
+                  nest_name: '08001',
+                  cnc_number: '08001',
+                  cnc_file_name: null,
+                  revision: 'A',
+                },
+              },
+            },
+          ],
+        })}
+      />
+    );
+
+    const cnc = screen.getByRole('button', { name: 'Open nest PDF for CNC# 08001' });
+    cnc.focus();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('Nest PDF not available.')).toBeInTheDocument();
+    expect(screen.queryByTestId('inline-pdf-viewer')).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(cnc).toHaveFocus();
   });
 
   it('renders machine names as plain text when neither Dispatch nor Scheduling can be opened', () => {
