@@ -74,6 +74,7 @@ class TestShopTimeSchedule:
         assert texts["check_calibrations_job"] == "Daily 07:00"
         assert texts["relay_pending_notifications_job"] == "Every 5 min"
         assert texts["poll_tracking_job"] == "Every 30 min"
+        assert texts["reconcile_open_work_orders_job"] == "Every 30 sec"
         assert texts["cleanup_old_logs_job"] == "Mon 02:00"
         assert texts["archive_aged_audit_logs_job"] == "Day 1 of month 03:00"
         assert all(not text.startswith("{") for text in texts.values())

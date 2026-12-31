@@ -372,6 +372,7 @@ class TestShopTimeFollowsDaylightSaving:
 
     def test_unusual_shapes_fall_back_to_raw_fields(self):
         assert describe_schedule({"minute": 15}) == "Hourly at :15"
+        assert describe_schedule({"second": [0, 30]}) == "Every 30 sec"
         assert describe_schedule({"month": 3, "day": 1, "hour": 1, "minute": 0}).startswith("{")
 
 

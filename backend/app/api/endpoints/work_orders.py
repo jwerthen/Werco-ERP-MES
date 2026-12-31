@@ -328,6 +328,7 @@ from app.services.work_order_state_service import (
     operation_labor_evidence,
     operation_target_quantity,
     operations_worked_out_of_sequence,
+    promote_ready_operations,
     quantity_ordered_floor,
     reconcile_work_orders_from_completion_evidence,
     record_short_declaration,
@@ -5653,6 +5654,21 @@ def update_work_order(
     # would otherwise sit READY on the dispatch board and the kiosk under a rule that
     # forbids them. Never touches worked operations -- see the helper's docstring.
     demoted_operations = demote_operations_for_sequencing(db, work_order) if sequencing_turned_on else []
+    # Turning sequencing OFF used to wait for the next reconciling read, and the
+    # dashboard GET was one of those reads. The dashboard no longer reconciles, so
+    # the flip itself re-runs THE promotion rule and the floor sees the newly
+    # unblocked READY cards on the next board poll. promote_ready_operations still
+    # refuses a DRAFT or terminal work order.
+    if sequencing_turned_off:
+        flip_operations = (
+            db.query(WorkOrderOperation)
+            .filter(
+                WorkOrderOperation.work_order_id == work_order.id,
+                WorkOrderOperation.company_id == company_id,
+            )
+            .all()
+        )
+        promote_ready_operations(work_order, flip_operations, db=db, user_id=current_user.id)
     if demoted_operations:
         # Flush the demotions BEFORE the first audit call, and this ordering is load-bearing
         # (invariant 4). WorkOrderOperation maps version_id_col, so a concurrent clock-in or

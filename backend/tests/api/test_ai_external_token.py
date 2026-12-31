@@ -1124,10 +1124,18 @@ class TestNarrowedTokenReadsWriteNothing:
         assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.IN_PROGRESS
         assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.IN_PROGRESS
 
-        # The same GET by the same user, signed in as a person, reconciles as it always has.
+        # The same GET by the same user, signed in as a person. The dashboard is a
+        # pure read now; every other reconcile read still heals for a person.
         person = client.get(url, headers=user_headers(viewer))
         assert person.status_code == 200, person.text[:400]
         db_session.expire_all()
+        if route == "shop_floor_dashboard":
+            assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.IN_PROGRESS
+            assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.IN_PROGRESS
+            from app.services.open_work_order_reconcile_service import reconcile_open_work_orders
+
+            reconcile_open_work_orders(db_session, world.company_id)
+            db_session.expire_all()
         assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.COMPLETE
         assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.COMPLETE
         receipts = (
@@ -1135,13 +1143,21 @@ class TestNarrowedTokenReadsWriteNothing:
             .filter(InventoryTransaction.reference_id == wo.id, InventoryTransaction.part_id == part.id)
             .all()
         )
-        assert receipts and {row.created_by for row in receipts} == {viewer.id}
-        events = db_session.query(OperationalEvent).filter(OperationalEvent.work_order_id == wo.id).all()
-        completions = {event.event_type: event.id for event in events if event.user_id == viewer.id}
-        assert {"operation_completed", "work_order_completed"} <= set(completions)
-        assert {"operation_completed", "work_order_completed"} <= set(SOURCE_EVENT_TYPE_TO_KEY), "notification sources"
-        assert completions["work_order_completed"] in enqueued, "the outbox enqueued its notification at commit"
-        assert _db_state(db_session)["audit_rows"] > before["audit_rows"], "the person's reconcile is audited"
+        if route == "shop_floor_dashboard":
+            # The job is a system actor. The receipt is attributed to the labor
+            # evidence user, not to the person who opened the dashboard.
+            assert receipts and {row.created_by for row in receipts} == {world.reporter.id}
+            assert _db_state(db_session)["audit_rows"] > before["audit_rows"], "the job reconcile is audited"
+        else:
+            assert receipts and {row.created_by for row in receipts} == {viewer.id}
+            events = db_session.query(OperationalEvent).filter(OperationalEvent.work_order_id == wo.id).all()
+            completions = {event.event_type: event.id for event in events if event.user_id == viewer.id}
+            assert {"operation_completed", "work_order_completed"} <= set(completions)
+            assert {"operation_completed", "work_order_completed"} <= set(
+                SOURCE_EVENT_TYPE_TO_KEY
+            ), "notification sources"
+            assert completions["work_order_completed"] in enqueued, "the outbox enqueued its notification at commit"
+            assert _db_state(db_session)["audit_rows"] > before["audit_rows"], "the person's reconcile is audited"
 
     def test_a_full_token_still_reconciles(
         self, client: TestClient, db_session: Session, world: World, admin_headers: dict, test_user: User

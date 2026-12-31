@@ -396,6 +396,17 @@ async def escalate_andon_sla_job(ctx):
     return await escalate_andon_sla_task()
 
 
+async def reconcile_open_work_orders_job(ctx):
+    """Every 30 seconds: reconcile open work orders from completion evidence.
+
+    The dashboard GET no longer does this scan. The job calls the one reconcile
+    implementation and never promotes a DRAFT work order. Creates no PO or WO.
+    """
+    from app.jobs.reconcile_jobs import reconcile_open_work_orders_task
+
+    return await reconcile_open_work_orders_task()
+
+
 async def dispatch_notification_direct_job(
     ctx,
     *,
@@ -466,6 +477,10 @@ ALL_CRON_JOBS: List[CronJob] = [
     # manager windows. Writes tier + OperationalEvent (catalog wo.blocker_escalated).
     # Does not send Labor AI email and creates no PO or WO.
     cron(escalate_andon_sla_job, minute=set(range(0, 60, 5))),
+    # Dashboard GET is a pure read. This pass is the shop-wide heal that used to
+    # ride that request: completion evidence and stranded READY promotion, every
+    # 30 seconds. Writes as the reconcile_worker system actor. Creates no PO or WO.
+    cron(reconcile_open_work_orders_job, second={0, 30}),
 ]
 keep_cron_results(ALL_CRON_JOBS)  # arq.cron() keeps no result; record_cron_run reads it back
 
@@ -838,6 +853,7 @@ class WorkerSettings:
         learn_labor_standards_job,
         labor_ai_daily_summary_job,
         escalate_andon_sla_job,
+        reconcile_open_work_orders_job,
     ]
 
     # Cron jobs (scheduled tasks). Defined in ALL_CRON_JOBS above; WORKER_CRON_JOBS narrows

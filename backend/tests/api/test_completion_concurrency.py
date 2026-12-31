@@ -517,14 +517,15 @@ def test_get_work_order_reconcile_staledata_at_commit_is_200_not_500(
 def test_shop_floor_dashboard_reconcile_staledata_at_commit_is_200_not_500(
     client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
 ):
-    """GET /shop-floor/dashboard: a StaleDataError at the reconcile-on-read commit
-    is swallowed -- the dashboard still returns 200, never a 500."""
-    user, _wo, _op = _wo_with_reconcilable_completion_evidence(db_session)
+    """GET /shop-floor/dashboard does not reconcile, so a commit failure injected
+    for the old read-path reconcile cannot turn the dashboard into a 500. The
+    stored operation stays IN_PROGRESS."""
+    user, _wo, op = _wo_with_reconcilable_completion_evidence(db_session)
     _patch_commit_to_raise_once(db_session, StaleDataError("concurrent reconcile race"), monkeypatch)
 
     resp = client.get("/api/v1/shop-floor/dashboard", headers=headers_for(user))
 
     assert resp.status_code == status.HTTP_200_OK, resp.text
-    # Dashboard returns its aggregate payload; the read survived the benign
-    # reconcile conflict instead of 500'ing.
     assert isinstance(resp.json(), dict)
+    db_session.expire_all()
+    assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.IN_PROGRESS

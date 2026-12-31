@@ -334,7 +334,7 @@ worker and frontend as usual.
   If the overdue counts are large, close out or reschedule stale PM first.
 - **Verify** after the worker redeploy: its startup log lists
   `ARQ worker cron:   cron:check_maintenance_due_job -> next run …` (and, for the two-job allowlist,
-  `17 of 19 cron jobs SUPPRESSED` since the Andon SLA cron; `16 of 18` after the Labor AI crons; `13 of 15` before). After the first 06:15 run (shop time) the log reads `Checked preventive
+  `18 of 20 cron jobs SUPPRESSED` in the current release; `17 of 19` since the Andon SLA cron; `16 of 18` after the Labor AI crons; `13 of 15` before). An allowlist does not pick up `reconcile_open_work_orders_job`; name that job when the dashboard GET stops reconciling. After the first 06:15 run (shop time) the log reads `Checked preventive
   maintenance: N overdue and M due alert(s) across K company(ies)`, and a Maintenance-department user
   or an Admin sees the alerts in the bell, each opening the Maintenance page's Schedules or Work
   Orders tab. A heartbeat alone does not prove the cron ran.

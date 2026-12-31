@@ -28,7 +28,6 @@ from app.api.deps import (
     require_role,
 )
 from app.core.cache import invalidate_work_centers_cache
-from app.core.config import settings
 from app.core.credentials import (
     API_TOKEN_INSPECTION_SIGN_OFF,
     KIOSK_TOKEN_SCOPE,
@@ -3900,18 +3899,16 @@ def shop_floor_dashboard(
     Supports If-None-Match header for cache validation.
     Returns 304 Not Modified if data hasn't changed, saving bandwidth.
 
-    PERF-2: the ETag is a CHEAP state fingerprint computed BEFORE the reconcile (see
-    ``_dashboard_state_fingerprint``), so an unchanged dashboard returns 304 having
-    paid only for the fingerprint aggregates -- it skips both the write-amplifying
-    reconcile and the entire payload build. On a changed dashboard we run the reconcile
-    + build the payload, then RECOMPUTE the fingerprint (the reconcile may have mutated
-    rows / bumped ``updated_at``) so the next poll over the now-stable state 304s with
-    no extra round-trip.
+    PERF-2: the ETag is a CHEAP state fingerprint (see ``_dashboard_state_fingerprint``),
+    so an unchanged dashboard returns 304 having paid only for the fingerprint
+    aggregates -- it skips the entire payload build.
 
-    PERF-3: the reconcile scan is bounded to the most-recently-touched
-    ``SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT`` open WOs; anything beyond the cap is still
-    reconciled when opened in its detail/operations-list views (the durable fix is the
-    deferred ARQ reconcile job).
+    This GET does not reconcile. Completion-evidence reconcile and the READY heal
+    run on ``reconcile_open_work_orders_job`` (every 30 seconds) and on the remaining
+    person reads: ``GET /work-orders``, ``GET /work-orders/{id}``,
+    ``GET /shop-floor/operations``, and ``GET /shop-floor/operations/{id}``. A narrowed
+    API token still writes nothing. A DRAFT work order is never promoted by this read
+    or by the job.
 
     OPTIMIZATION: Uses aggregation queries to avoid N+1 query problem.
     Before: 1 query for work centers + 2 queries per work center (N+1 pattern)
@@ -3942,53 +3939,9 @@ def shop_floor_dashboard(
     if if_none_match and if_none_match.strip('"') == etag:
         return Response(status_code=304)
 
-    # PERF-3: ONLY the dashboard reconcile is unbounded (the list reconcile is
-    # page-bounded, detail is a single WO). Bound it to the most-recently-touched open
-    # WOs -- those are the most likely to carry new completion evidence. Reconcile is
-    # best-effort and idempotent, so any WO beyond the cap is still reconciled when
-    # viewed in its detail/operations-list (both reconcile); nothing is permanently
-    # stranded. The full fix is the deferred ARQ reconcile job.
-    work_orders_to_reconcile = (
-        db.query(WorkOrder)
-        .options(selectinload(WorkOrder.operations).selectinload(WorkOrderOperation.laser_nest))
-        .filter(
-            WorkOrder.company_id == company_id,
-            WorkOrder.is_deleted == False,  # noqa: E712
-            WorkOrder.status.in_([WorkOrderStatus.RELEASED, WorkOrderStatus.IN_PROGRESS, WorkOrderStatus.ON_HOLD]),
-        )
-        # PERF-3: id.desc() is a stable secondary tiebreak so two WOs with equal
-        # updated_at don't swap across the cap boundary between polls.
-        .order_by(WorkOrder.updated_at.desc(), WorkOrder.id.desc())
-        .limit(settings.SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT)
-        .all()
-    )
-    # PERF-3: no silent cap. When the scan fills the cap exactly, the open-WO set has
-    # outgrown read-path reconcile -- warn so we know to switch to the deferred ARQ
-    # reconcile job (rank 12 / PERF-3).
-    if len(work_orders_to_reconcile) == settings.SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT:
-        logger.warning(
-            "Shop-floor dashboard reconcile truncated to the cap of %d open work orders for company %d; "
-            "the shop has outgrown read-path reconcile -- switch to the deferred ARQ reconcile job "
-            "(rank 12 / PERF-3).",
-            settings.SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT,
-            company_id,
-        )
-    # Reconcile-on-read: a concurrent-write conflict here is benign (idempotent),
-    # so it must NOT 500 the dashboard -- _reconcile_and_commit swallows StaleDataError.
-    # AUD-3: terminal reconcile-driven transitions are audited, attributed to the
-    # requesting user, without failing the read if the audit write fails.
-    _reconcile_and_commit(db, work_orders_to_reconcile, current_user, company_id)
-
-    # PERF-2: compute the served ETag from the post-reconcile committed state HERE --
-    # BEFORE building the payload -- so it describes the same snapshot the body is built
-    # from. Computing it AFTER the build would open a TOCTOU window: a concurrent
-    # same-tenant commit during the build would land in the ETag but not in the body, so
-    # the client would store a newer ETag than its body and 304 (stale) on the next poll.
-    # Pre-build is the SAFE direction -- a concurrent write merely makes the next poll's
-    # fingerprint differ -> a 200 that re-serves the fresh body. The reconcile (the only
-    # in-request mutator) has already committed, so this fingerprint is stable for the
-    # next poll's fast-304 match.
-    etag = _dashboard_state_fingerprint(db, company_id, connected_user_ids, connected_since_by_id, production_calendar)
+    # The GET no longer mutates, so the fingerprint computed above is the ETag
+    # for this response. A concurrent same-tenant commit during the payload build
+    # can only make the next poll's fingerprint differ and return a fresh 200.
 
     # Match the list's nondeleted, nonterminal population on the shop's Central day.
     # UTC date.today() and omitted soft-delete predicates made overview clicks disagree.
@@ -4297,9 +4250,8 @@ def shop_floor_dashboard(
         ],
     }
 
-    # PERF-2: serve the ETag computed from the post-reconcile snapshot above (the same
-    # snapshot the body was built from). The fast-304 short-circuit already happened
-    # before the reconcile/payload build.
+    # PERF-2: serve the ETag computed from the snapshot the body was built from.
+    # The fast-304 short-circuit already happened before the payload build.
     response.headers["ETag"] = f'"{etag}"'
     response.headers["Cache-Control"] = "private, max-age=10"
 

@@ -157,15 +157,32 @@ def _join_times(hours: Iterable[int], minutes: Iterable[int]) -> str:
 
 
 def describe_schedule(fields: Mapping[str, Any]) -> str:
-    """A short human schedule ("Daily 06:00", "Every 5 min", "Sun 02:00", "Day 1 of month 03:00").
+    """A short human schedule ("Daily 06:00", "Every 5 min", "Every 30 sec", "Sun 02:00", "Day 1 of month 03:00").
 
     Covers the shapes the cron table uses; anything else falls back to the raw fields.
     """
     hour = _as_set(fields.get("hour"))
     minute = _as_set(fields.get("minute"))
+    second = _as_set(fields.get("second"))
     weekday = fields.get("weekday")
     day = _as_set(fields.get("day"))
     month = fields.get("month")
+    if (
+        month is None
+        and minute is None
+        and hour is None
+        and weekday is None
+        and day is None
+        and second is not None
+        and second != {0}
+    ):
+        secs = sorted(second)
+        if len(secs) > 1:
+            step = secs[1] - secs[0]
+            evenly_spaced = all(b - a == step for a, b in zip(secs, secs[1:]))
+            if evenly_spaced and secs[0] == 0 and secs[-1] + step == 60:
+                return f"Every {step} sec"
+        return "Every minute at " + ", ".join(f":{s:02d}" for s in secs)
     if month is None and minute is not None:
         if hour is None and weekday is None and day is None:
             mins = sorted(minute)
