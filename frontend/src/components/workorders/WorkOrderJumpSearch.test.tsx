@@ -133,6 +133,32 @@ describe('WorkOrderJumpSearch', () => {
     }
   });
 
+  it('clears the highlight if a shown dialog lets the search field empty itself', () => {
+    const openDialog = document.createElement('div');
+    openDialog.setAttribute('role', 'dialog');
+    openDialog.setAttribute('aria-label', 'Hank');
+    document.body.appendChild(openDialog);
+
+    try {
+      const onClearHighlight = jest.fn();
+      render(
+        <WorkOrderJumpSearch operations={operations} nestJob onJump={jest.fn()} onClearHighlight={onClearHighlight} />
+      );
+      const input = screen.getByLabelText('Find a nest or operation');
+      fireEvent.change(input, { target: { value: 'Bracket' } });
+      const escape = fireEvent.keyDown(input, { key: 'Escape' });
+      expect(escape).toBe(true);
+      expect(input).toHaveValue('Bracket');
+      expect(onClearHighlight).not.toHaveBeenCalled();
+
+      fireEvent.change(input, { target: { value: '' } });
+      expect(input).toHaveValue('');
+      expect(onClearHighlight).toHaveBeenCalled();
+    } finally {
+      openDialog.remove();
+    }
+  });
+
   it('finds a nest by part number', () => {
     render(<WorkOrderJumpSearch operations={operations} nestJob onJump={jest.fn()} />);
     fireEvent.change(screen.getByLabelText('Find a nest or operation'), { target: { value: 'PN-HOUSING' } });

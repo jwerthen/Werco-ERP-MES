@@ -99,7 +99,14 @@ export function WorkOrderJumpSearch({ operations, nestJob, onJump, onClearHighli
               aria-autocomplete="list"
               className="input min-h-11 w-full py-2 pl-10 pr-12 text-base [&::-webkit-search-cancel-button]:hidden"
               onChange={event => {
-                setQuery(event.target.value);
+                const next = event.target.value;
+                // Chrome clears a type=search field on Escape. If a shown dialog
+                // owns that key, still drop the highlight so it cannot outlive the query.
+                if (!next) {
+                  clear();
+                  return;
+                }
+                setQuery(next);
                 setResultsOpen(true);
               }}
               onKeyDown={event => {
@@ -107,6 +114,8 @@ export function WorkOrderJumpSearch({ operations, nestJob, onJump, onClearHighli
                   event.preventDefault();
                   jumpFirst();
                 } else if (event.key === 'Escape') {
+                  // Leave the key for the dialog. Do not preventDefault: Modal and
+                  // Hank skip Escape once it is already prevented.
                   if (shownDialogOpen()) return;
                   event.preventDefault();
                   clear();
