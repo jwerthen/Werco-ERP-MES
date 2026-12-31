@@ -8,6 +8,16 @@ import {
   type WorkOrderJumpMatch,
 } from '../../utils/workOrderJumpSearch';
 
+/** Closed Hank stays mounted with role=dialog, hidden, and display:none. */
+function shownDialogOpen(): boolean {
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some(el => {
+    if (el.hidden || el.closest('[hidden]')) return false;
+    if (el.getAttribute('aria-hidden') === 'true' || el.closest('[aria-hidden="true"]')) return false;
+    const style = window.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  });
+}
+
 export interface WorkOrderJumpSearchProps {
   operations: readonly WorkOrderOperation[];
   /** True when the job has laser nests: the label and empty copy talk about nests. */
@@ -55,7 +65,7 @@ export function WorkOrderJumpSearch({ operations, nestJob, onJump, onClearHighli
     if (!query) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (shownDialogOpen()) return;
       const target = event.target;
       if (target instanceof HTMLElement && target !== inputRef.current) {
         const tag = target.tagName;
@@ -97,6 +107,7 @@ export function WorkOrderJumpSearch({ operations, nestJob, onJump, onClearHighli
                   event.preventDefault();
                   jumpFirst();
                 } else if (event.key === 'Escape') {
+                  if (shownDialogOpen()) return;
                   event.preventDefault();
                   clear();
                 }

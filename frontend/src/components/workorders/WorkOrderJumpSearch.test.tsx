@@ -86,6 +86,53 @@ describe('WorkOrderJumpSearch', () => {
     expect(onClearHighlight).toHaveBeenCalled();
   });
 
+  it('Esc still clears when a closed Hank dialog stays mounted', () => {
+    const closedHank = document.createElement('aside');
+    closedHank.setAttribute('role', 'dialog');
+    closedHank.setAttribute('aria-label', 'Hank');
+    closedHank.setAttribute('aria-hidden', 'true');
+    closedHank.hidden = true;
+    closedHank.style.display = 'none';
+    document.body.appendChild(closedHank);
+
+    try {
+      const onClearHighlight = jest.fn();
+      render(
+        <WorkOrderJumpSearch operations={operations} nestJob onJump={jest.fn()} onClearHighlight={onClearHighlight} />
+      );
+      const input = screen.getByLabelText('Find a nest or operation');
+      fireEvent.change(input, { target: { value: 'Bracket' } });
+      input.blur();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(input).toHaveValue('');
+      expect(onClearHighlight).toHaveBeenCalled();
+    } finally {
+      closedHank.remove();
+    }
+  });
+
+  it('leaves Escape to a shown dialog instead of clearing the search', () => {
+    const openDialog = document.createElement('div');
+    openDialog.setAttribute('role', 'dialog');
+    openDialog.setAttribute('aria-label', 'Hank');
+    document.body.appendChild(openDialog);
+
+    try {
+      const onClearHighlight = jest.fn();
+      render(
+        <WorkOrderJumpSearch operations={operations} nestJob onJump={jest.fn()} onClearHighlight={onClearHighlight} />
+      );
+      const input = screen.getByLabelText('Find a nest or operation');
+      fireEvent.change(input, { target: { value: 'Bracket' } });
+      input.blur();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(input).toHaveValue('Bracket');
+      expect(onClearHighlight).not.toHaveBeenCalled();
+    } finally {
+      openDialog.remove();
+    }
+  });
+
   it('finds a nest by part number', () => {
     render(<WorkOrderJumpSearch operations={operations} nestJob onJump={jest.fn()} />);
     fireEvent.change(screen.getByLabelText('Find a nest or operation'), { target: { value: 'PN-HOUSING' } });
