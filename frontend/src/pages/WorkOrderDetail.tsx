@@ -2,7 +2,7 @@ import JobTimelinePanel from '../components/workorders/JobTimelinePanel';
 import JobForecastPanel from '../components/workorders/JobForecastPanel';
 import CommentsPanel from '../components/comments/CommentsPanel';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { Link, useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import api from '../services/api';
 import { InspectionSignOffControl, canSignOffInspection } from '../components/quality/InspectionSignOff';
 import {
@@ -59,6 +59,8 @@ import LearnedEstimateChip from '../components/workorders/LearnedEstimateChip';
 import { OperationCard, operationGroupClass } from '../components/workorders/OperationCard';
 import LaserNestSummary, { laserNestSpecLine } from '../components/workorders/LaserNestSummary';
 import LaserNestCutList from '../components/laser/LaserNestCutList';
+import WorkOrderJumpSearch from '../components/workorders/WorkOrderJumpSearch';
+import { shouldShowWorkOrderJumpSearch, type WorkOrderJumpMatch } from '../utils/workOrderJumpSearch';
 import { formatNestUnits, laserAssemblyFingerprint } from '../utils/nestUnits';
 import LaserNestRemainingStrip from '../components/laser/LaserNestRemainingStrip';
 import RoutingEditor from '../components/workorders/RoutingEditor';
@@ -722,6 +724,7 @@ function workOrderHeaderStatusClass(
 export default function WorkOrderDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useAuth();
   // Laser-nest PDF attach keeps the document-control roles (its own route gate).
   const canPublish = canPublishDocuments(user);
@@ -893,6 +896,9 @@ export default function WorkOrderDetail() {
   // never from a local draft (see handleSequencingToggle).
   const [savingSequencing, setSavingSequencing] = useState(false);
   const [deleteNestTarget, setDeleteNestTarget] = useState<LaserNestInfo | null>(null);
+  const [highlightedNestId, setHighlightedNestId] = useState<number | null>(null);
+  const [highlightedOperationId, setHighlightedOperationId] = useState<number | null>(null);
+  const [nestRevealNonce, setNestRevealNonce] = useState(0);
   const [restoreNestTarget, setRestoreNestTarget] = useState<WorkOrderOperation | null>(null);
   const [holdNestTarget, setHoldNestTarget] = useState<WorkOrderOperation | null>(null);
   const [holdingNestOpId, setHoldingNestOpId] = useState<number | null>(null);
@@ -2828,6 +2834,40 @@ export default function WorkOrderDetail() {
     [workOrderOperations]
   );
 
+  useEffect(() => {
+    setHighlightedNestId(null);
+    setHighlightedOperationId(null);
+    setNestRevealNonce(0);
+  }, [id]);
+
+  const jumpToWorkOrderMatch = useCallback(
+    (match: WorkOrderJumpMatch) => {
+      setHighlightedOperationId(match.operationId);
+      setHighlightedNestId(match.nestId);
+      const targetId = match.nestId != null ? `nest-${match.nestId}` : `operation-${match.operationId}`;
+      if (match.nestId != null) {
+        setNestRevealNonce(nonce => nonce + 1);
+        navigate(
+          { pathname: location.pathname, search: location.search, hash: `#nest-${match.nestId}` },
+          { replace: true, preventScrollReset: true }
+        );
+      }
+      const scrollToTarget = () => {
+        const el = document.getElementById(targetId);
+        if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+      };
+      scrollToTarget();
+      window.setTimeout(scrollToTarget, 0);
+      window.setTimeout(scrollToTarget, 50);
+    },
+    [location.pathname, location.search, navigate]
+  );
+
+  const clearJumpHighlight = useCallback(() => {
+    setHighlightedNestId(null);
+    setHighlightedOperationId(null);
+  }, []);
+
   if (loading) {
     return (
       <>
@@ -3364,11 +3404,22 @@ export default function WorkOrderDetail() {
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-fd-mute">
               Nests on this work order
             </h3>
+            {shouldShowWorkOrderJumpSearch(workOrder.operations) && (
+              <WorkOrderJumpSearch
+                operations={workOrder.operations}
+                nestJob
+                onJump={jumpToWorkOrderMatch}
+                onClearHighlight={clearJumpHighlight}
+              />
+            )}
             <LaserNestCutList
               entries={laserNests}
               onViewPdf={setPreviewNestId}
               onViewHistory={setHistoryNestId}
               renderActions={renderNestActions}
+              highlightedNestId={highlightedNestId}
+              revealNestId={highlightedNestId}
+              revealNonce={nestRevealNonce}
             />
           </div>
         )}
@@ -4091,6 +4142,15 @@ export default function WorkOrderDetail() {
           <RoutingEditor workOrder={workOrder} onChanged={loadWorkOrder} onClose={() => setRoutingEditorOpen(false)} />
         )}
 
+        {!nestPanelShown && shouldShowWorkOrderJumpSearch(workOrder.operations) && (
+          <WorkOrderJumpSearch
+            operations={workOrder.operations}
+            nestJob={false}
+            onJump={jumpToWorkOrderMatch}
+            onClearHighlight={clearJumpHighlight}
+          />
+        )}
+
         {workOrder.operations.length === 0 ? (
           <EmptyState
             icon={WrenchScrewdriverIcon}
@@ -4131,6 +4191,7 @@ export default function WorkOrderDetail() {
                   }
                   actions={renderOperationActions(view, 'card')}
                   stepsPanel={stepsOpenOpId === op.id ? <OperationStepsPanel operationId={op.id} /> : null}
+                  highlighted={highlightedOperationId === op.id}
                 />
               );
             })}
@@ -4170,7 +4231,10 @@ export default function WorkOrderDetail() {
                     <React.Fragment key={op.id}>
                       <tr
                         id={`operation-${op.id}`}
-                        className={`scroll-mt-20 align-top hover:bg-slate-800/50 ${isNewGroup ? 'border-t-2 border-slate-600' : ''}`}
+                        className={`scroll-mt-20 align-top hover:bg-slate-800/50 ${isNewGroup ? 'border-t-2 border-slate-600' : ''} ${
+                          highlightedOperationId === op.id ? 'bg-fd-blue/15 ring-2 ring-inset ring-fd-blue' : ''
+                        }`}
+                        data-highlighted={highlightedOperationId === op.id ? 'true' : undefined}
                       >
                         <td className={`${OPS_TD} whitespace-nowrap`}>
                           <div className="font-medium">{operationNumberText(op.operation_number, op.sequence)}</div>
