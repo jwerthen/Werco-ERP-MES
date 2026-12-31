@@ -61,6 +61,8 @@ export interface OperationCardProps {
   actions: React.ReactNode;
   /** The process-steps evidence panel while it is open for this operation. */
   stepsPanel: React.ReactNode;
+  /** True when the page's jump search last landed on this operation. */
+  highlighted?: boolean;
 }
 
 /**
@@ -87,6 +89,7 @@ export function OperationCard({
   adminMeta,
   actions,
   stepsPanel,
+  highlighted = false,
 }: OperationCardProps) {
   const titleId = `operation-card-title-${op.id}`;
   const nest = op.laser_nest;
@@ -97,7 +100,10 @@ export function OperationCard({
     <li
       id={`operation-${op.id}`}
       aria-labelledby={titleId}
-      className="flex min-w-0 scroll-mt-20 flex-col rounded-sm border border-fd-line bg-fd-panel"
+      className={`flex min-w-0 scroll-mt-20 flex-col rounded-sm border bg-fd-panel ${
+        highlighted ? 'border-fd-blue ring-2 ring-fd-blue' : 'border-fd-line'
+      }`}
+      data-highlighted={highlighted ? 'true' : undefined}
     >
       <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
         <div className="flex min-w-0 items-start justify-between gap-2">
