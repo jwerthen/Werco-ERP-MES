@@ -12,11 +12,12 @@ attributed to the user on that work order's own contributing time entry — the
 person whose labor the evidence records — never to whoever happened to open a
 screen, and never to a user taken from a different work order in the same pass.
 
-A completion that needs a finished-goods receipt and has no labor user is not
-committed. The work order stays open, with its pre-completion header restored,
-and the next pass retries it. Laser dispatch pools, batch-pool children, and
-jobs with nothing to receive do not need that receipt, so they can complete
-without a labor user. Historical terminal work orders are not rewritten.
+A completion whose inventory effects need a ``created_by`` and has no labor user
+is not committed. That includes a finished-goods receipt, an open material tie,
+and an armed BOM backflush. The work order stays open, with its pre-completion
+header restored, and the next pass retries it. A laser pool, batch-pool child,
+or zero-quantity job with none of those effects can complete without a labor
+user. Historical terminal work orders are not rewritten.
 
 DRAFT work orders are not loaded. The promotion rule itself also refuses to
 promote a DRAFT or terminal work order.
@@ -31,6 +32,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.cache import invalidate_work_centers_cache
+from app.models.part import Part
 from app.models.time_entry import TimeEntry
 from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.services.audit_service import AuditService
@@ -122,6 +124,32 @@ def _needs_finished_goods_receipt(work_order: WorkOrder) -> bool:
     return float(work_order.quantity_complete or 0) > 0
 
 
+def _completion_needs_inventory_actor(db: Session, company_id: int, work_order: WorkOrder) -> bool:
+    """True when completion would write an inventory row that needs ``created_by``.
+
+    A finished-goods receipt is one such write. Open material ties are another,
+    including on laser pools and batch-pool children, whose receipt and BOM
+    backflush are skipped. An armed backflush on a production job is the third:
+    its basis is ``quantity_complete + quantity_scrapped``, so a zero-good job
+    can still consume material.
+    """
+    if _needs_finished_goods_receipt(work_order):
+        return True
+    from app.services.material_consumption_service import open_allocations_for_work_order
+
+    if open_allocations_for_work_order(db, work_order.id, company_id):
+        return True
+    if is_laser_dispatch_work_order(work_order) or is_batch_pool_work_order(work_order):
+        return False
+    part = work_order.part
+    if part is None and work_order.part_id is not None:
+        part = db.query(Part).filter(Part.id == work_order.part_id, Part.company_id == company_id).first()
+    if part is None or not bool(getattr(part, "backflush_components", False)):
+        return False
+    basis = float(work_order.quantity_complete or 0) + float(work_order.quantity_scrapped or 0)
+    return basis > 0
+
+
 def _evidence_users_by_work_order(db: Session, company_id: int, transitions: list[StatusTransition]) -> dict[int, int]:
     """Map each work order in this pass to the user on its own earliest labor row."""
     entry_ids_by_work_order: dict[int, list[int]] = {}
@@ -167,12 +195,12 @@ def _withhold_completions_without_labor(
     transitions: list[StatusTransition],
     headers_before: dict[int, dict],
 ) -> int:
-    """Undo a receipt-bearing completion that has no labor user.
+    """Undo a completion whose inventory effects have no labor user to own them.
 
     The header is restored to the pre-pass snapshot, so status, dates, quantity,
     and current operation stay unfinished together. Operations this pass finished
     stay finished. The next pass completes the work order once its labor names a
-    user. Jobs that do not receive finished goods are left complete.
+    user. A job whose completion writes no inventory row is left complete.
     """
     by_id = {work_order.id: work_order for work_order in work_orders}
     kept: list[StatusTransition] = []
@@ -183,7 +211,11 @@ def _withhold_completions_without_labor(
             continue
         work_order = by_id.get(transition.resource_id)
         user_id = _labor_user_id(db, company_id, transition.resource_id, transition.time_entry_ids)
-        if user_id is not None or work_order is None or not _needs_finished_goods_receipt(work_order):
+        if (
+            user_id is not None
+            or work_order is None
+            or not _completion_needs_inventory_actor(db, company_id, work_order)
+        ):
             kept.append(transition)
             continue
         snapshot = headers_before.get(work_order.id)
@@ -192,7 +224,7 @@ def _withhold_completions_without_labor(
                 setattr(work_order, field, value)
         withheld += 1
         logger.error(
-            "Reconcile job withheld completion of work order %s for company %s: no labor user to attribute the finished-goods receipt",
+            "Reconcile job withheld completion of work order %s for company %s: no labor user to attribute the inventory effects",
             transition.resource_id,
             company_id,
         )
@@ -325,8 +357,8 @@ def _apply_inventory(
                 continue
             user_id = users_by_work_order.get(work_order.id)
             if user_id is None:
-                # Receipt-exempt completions may have no labor. There is no
-                # created_by to stamp, and those jobs do not receive finished goods.
+                # Withheld completions never reach here. A kept completion with no
+                # labor user writes no inventory row, so there is no created_by to stamp.
                 continue
             apply_completion_inventory_effects(db, work_order, user_id=user_id, company_id=company_id, audit=audit)
     except Exception as exc:

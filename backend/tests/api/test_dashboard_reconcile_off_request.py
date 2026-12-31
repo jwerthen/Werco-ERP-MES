@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token
 from app.models.company import Company
-from app.models.inventory import InventoryTransaction, TransactionType
+from app.models.inventory import InventoryItem, InventoryTransaction, TransactionType
 from app.models.operational_event import OperationalEvent
 from app.models.part import Part
 from app.models.user import User, UserRole
@@ -29,6 +29,7 @@ from app.models.work_order import (
     WorkOrderStatus,
     WorkOrderType,
 )
+from app.models.work_order_material import AllocationSource, AllocationStatus, WorkOrderMaterialAllocation
 from app.services.open_work_order_reconcile_service import reconcile_open_work_orders
 from tests.api.completion_test_helpers import make_closed_time_entry
 
@@ -365,4 +366,85 @@ def test_reconcile_job_completes_a_receipt_exempt_job_without_labor(db_session: 
     assert result["committed"] is True
     db_session.expire_all()
     assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.COMPLETE
+    assert _receipts(db_session, wo.id) == []
+
+
+def test_reconcile_job_withholds_a_tied_laser_job_until_labor_can_consume_the_tie(db_session: Session):
+    user = make_user(db_session)
+    _part, wo, op, wc = _finished_job(db_session, user=user, suffix="TIE")
+    wo.work_order_type = WorkOrderType.LASER_CUTTING.value
+    wo.part_id = None
+    op.status = OperationStatus.COMPLETE
+    op.quantity_complete = 4
+    sheet = Part(
+        part_number=f"DR-SHEET-{_next()}",
+        name="nest sheet",
+        part_type="raw_material",
+        unit_of_measure="each",
+        is_active=True,
+        company_id=user.company_id,
+    )
+    db_session.add(sheet)
+    db_session.flush()
+    db_session.add(
+        InventoryItem(
+            part_id=sheet.id,
+            location="RAW-A",
+            warehouse="MAIN",
+            quantity_on_hand=10,
+            quantity_allocated=0,
+            quantity_available=10,
+            lot_number="LOT-TIE",
+            unit_cost=2.0,
+            status="available",
+            is_active=True,
+            company_id=user.company_id,
+        )
+    )
+    db_session.add(
+        WorkOrderMaterialAllocation(
+            company_id=user.company_id,
+            work_order_id=wo.id,
+            work_order_operation_id=op.id,
+            part_id=sheet.id,
+            source=AllocationSource.NEST,
+            status=AllocationStatus.OPEN,
+            qty_per_run=1.0,
+            qty_planned=4.0,
+            unit_of_measure="each",
+            qty_consumed=0.0,
+        )
+    )
+    db_session.commit()
+
+    reconcile_open_work_orders(db_session, COMPANY_A)
+    db_session.expire_all()
+    assert db_session.get(WorkOrder, wo.id).status != WorkOrderStatus.COMPLETE
+    issues = (
+        db_session.query(InventoryTransaction)
+        .filter(
+            InventoryTransaction.company_id == COMPANY_A,
+            InventoryTransaction.part_id == sheet.id,
+            InventoryTransaction.transaction_type == TransactionType.ISSUE,
+        )
+        .all()
+    )
+    assert issues == []
+
+    make_closed_time_entry(db_session, user=user, op=op, wo=wo, wc=wc, quantity_produced=4)
+    second = reconcile_open_work_orders(db_session, COMPANY_A)
+    assert second["committed"] is True
+    db_session.expire_all()
+    assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.COMPLETE
+    issues = (
+        db_session.query(InventoryTransaction)
+        .filter(
+            InventoryTransaction.company_id == COMPANY_A,
+            InventoryTransaction.part_id == sheet.id,
+            InventoryTransaction.transaction_type == TransactionType.ISSUE,
+        )
+        .all()
+    )
+    assert issues
+    assert {row.created_by for row in issues} == {user.id}
     assert _receipts(db_session, wo.id) == []
