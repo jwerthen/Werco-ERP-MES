@@ -300,10 +300,25 @@ def test_reconcile_job_does_not_commit_a_completion_without_labor_and_retries_th
     op.quantity_complete = 4
     db_session.commit()
 
+    before = db_session.get(WorkOrder, wo.id)
+    header_before = (
+        before.status,
+        before.actual_start,
+        before.actual_end,
+        before.quantity_complete,
+        before.current_operation_id,
+    )
     reconcile_open_work_orders(db_session, COMPANY_A)
     db_session.expire_all()
     stored = db_session.get(WorkOrder, wo.id)
     assert stored.status != WorkOrderStatus.COMPLETE
+    assert (
+        stored.status,
+        stored.actual_start,
+        stored.actual_end,
+        stored.quantity_complete,
+        stored.current_operation_id,
+    ) == header_before
     assert _receipts(db_session, wo.id) == []
 
     make_closed_time_entry(db_session, user=user, op=op, wo=wo, wc=wc, quantity_produced=4)
@@ -314,9 +329,9 @@ def test_reconcile_job_does_not_commit_a_completion_without_labor_and_retries_th
     assert {row.created_by for row in _receipts(db_session, wo.id)} == {user.id}
 
 
-def test_reconcile_job_retries_a_finished_goods_receipt_left_off_a_terminal_work_order(db_session: Session):
+def test_reconcile_job_does_not_rewrite_a_historical_terminal_work_order(db_session: Session):
     user = make_user(db_session)
-    part, wo, op, wc = _finished_job(db_session, user=user, suffix="MISS")
+    _part, wo, op, wc = _finished_job(db_session, user=user, suffix="HIST")
     op.status = OperationStatus.COMPLETE
     op.quantity_complete = 4
     wo.status = WorkOrderStatus.COMPLETE
@@ -326,8 +341,28 @@ def test_reconcile_job_retries_a_finished_goods_receipt_left_off_a_terminal_work
     assert _receipts(db_session, wo.id) == []
 
     result = reconcile_open_work_orders(db_session, COMPANY_A)
+    assert result["committed"] is False
+    db_session.expire_all()
+    assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.COMPLETE
+    assert _receipts(db_session, wo.id) == []
+
+
+@pytest.mark.parametrize(
+    "work_order_type",
+    [WorkOrderType.LASER_CUTTING.value, WorkOrderType.BATCH_POOL.value],
+)
+def test_reconcile_job_completes_a_receipt_exempt_job_without_labor(db_session: Session, work_order_type: str):
+    user = make_user(db_session)
+    _part, wo, op, _wc = _finished_job(db_session, user=user, suffix=work_order_type[:4].upper())
+    wo.work_order_type = work_order_type
+    if work_order_type == WorkOrderType.LASER_CUTTING.value:
+        wo.part_id = None
+    op.status = OperationStatus.COMPLETE
+    op.quantity_complete = 4
+    db_session.commit()
+
+    result = reconcile_open_work_orders(db_session, COMPANY_A)
     assert result["committed"] is True
     db_session.expire_all()
-    receipts = _receipts(db_session, wo.id)
-    assert {row.created_by for row in receipts} == {user.id}
-    assert receipts[0].part_id == part.id
+    assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.COMPLETE
+    assert _receipts(db_session, wo.id) == []

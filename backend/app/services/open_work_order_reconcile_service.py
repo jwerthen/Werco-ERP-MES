@@ -12,9 +12,11 @@ attributed to the user on that work order's own contributing time entry — the
 person whose labor the evidence records — never to whoever happened to open a
 screen, and never to a user taken from a different work order in the same pass.
 
-A completion whose receipt cannot be attributed is not committed. The next pass
-retries it. A work order that is already COMPLETE or CLOSED and still has no
-finished-goods receipt is retried on a later pass once its own labor names a user.
+A completion that needs a finished-goods receipt and has no labor user is not
+committed. The work order stays open, with its pre-completion header restored,
+and the next pass retries it. Laser dispatch pools, batch-pool children, and
+jobs with nothing to receive do not need that receipt, so they can complete
+without a labor user. Historical terminal work orders are not rewritten.
 
 DRAFT work orders are not loaded. The promotion rule itself also refuses to
 promote a DRAFT or terminal work order.
@@ -29,7 +31,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.cache import invalidate_work_centers_cache
-from app.models.inventory import InventoryTransaction, TransactionType
 from app.models.time_entry import TimeEntry
 from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.services.audit_service import AuditService
@@ -58,10 +59,7 @@ OPEN_RECONCILE_STATUSES = (
     WorkOrderStatus.IN_PROGRESS,
     WorkOrderStatus.ON_HOLD,
 )
-RECEIPT_RETRY_STATUSES = (
-    WorkOrderStatus.COMPLETE,
-    WorkOrderStatus.CLOSED,
-)
+_HEADER_FIELDS = ("status", "actual_start", "actual_end", "quantity_complete", "current_operation_id")
 
 
 def reconcile_open_work_orders(db: Session, company_id: int) -> dict:
@@ -82,10 +80,10 @@ def reconcile_open_work_orders(db: Session, company_id: int) -> dict:
         .order_by(WorkOrder.id.asc())
         .all()
     )
+    headers_before = {work_order.id: _header_snapshot(work_order) for work_order in work_orders}
     transitions: list[StatusTransition] = []
     changed = reconcile_work_orders_from_completion_evidence(db, work_orders, transitions)
-    withheld = _withhold_completions_without_labor(db, company_id, work_orders, transitions)
-    retried = 0
+    withheld = _withhold_completions_without_labor(db, company_id, work_orders, transitions, headers_before)
     if changed or withheld:
         users_by_work_order = _evidence_users_by_work_order(db, company_id, transitions)
         _audit_transitions(db, company_id, transitions)
@@ -93,8 +91,7 @@ def reconcile_open_work_orders(db: Session, company_id: int) -> dict:
         _refresh_scheduling(db, company_id, transitions)
         _apply_inventory(db, company_id, work_orders, transitions, users_by_work_order)
         _apply_cost(db, company_id, work_orders, transitions, users_by_work_order)
-    retried = _retry_missing_completion_effects(db, company_id)
-    if not changed and not withheld and not retried:
+    if not changed and not withheld:
         return {"work_orders": len(work_orders), "transitions": 0, "committed": False}
     try:
         db.commit()
@@ -110,9 +107,19 @@ def reconcile_open_work_orders(db: Session, company_id: int) -> dict:
         "work_orders": len(work_orders),
         "transitions": len(transitions),
         "committed": True,
-        "receipts_retried": retried,
         "completions_withheld": withheld,
     }
+
+
+def _header_snapshot(work_order: WorkOrder) -> dict:
+    return {field: getattr(work_order, field) for field in _HEADER_FIELDS}
+
+
+def _needs_finished_goods_receipt(work_order: WorkOrder) -> bool:
+    """True when completion must write a finished-goods receipt with a ``created_by``."""
+    if is_laser_dispatch_work_order(work_order) or is_batch_pool_work_order(work_order):
+        return False
+    return float(work_order.quantity_complete or 0) > 0
 
 
 def _evidence_users_by_work_order(db: Session, company_id: int, transitions: list[StatusTransition]) -> dict[int, int]:
@@ -158,11 +165,14 @@ def _withhold_completions_without_labor(
     company_id: int,
     work_orders: list[WorkOrder],
     transitions: list[StatusTransition],
+    headers_before: dict[int, dict],
 ) -> int:
-    """Undo a work-order completion that has no labor user to own the receipt.
+    """Undo a receipt-bearing completion that has no labor user.
 
-    The status change is not committed. Operations this pass finished stay
-    finished; the next pass completes the work order once its labor names a user.
+    The header is restored to the pre-pass snapshot, so status, dates, quantity,
+    and current operation stay unfinished together. Operations this pass finished
+    stay finished. The next pass completes the work order once its labor names a
+    user. Jobs that do not receive finished goods are left complete.
     """
     by_id = {work_order.id: work_order for work_order in work_orders}
     kept: list[StatusTransition] = []
@@ -171,13 +181,15 @@ def _withhold_completions_without_labor(
         if transition.resource_type != "work_order" or transition.new_status != WorkOrderStatus.COMPLETE.value:
             kept.append(transition)
             continue
+        work_order = by_id.get(transition.resource_id)
         user_id = _labor_user_id(db, company_id, transition.resource_id, transition.time_entry_ids)
-        if user_id is not None:
+        if user_id is not None or work_order is None or not _needs_finished_goods_receipt(work_order):
             kept.append(transition)
             continue
-        work_order = by_id.get(transition.resource_id)
-        if work_order is not None and transition.old_status:
-            work_order.status = WorkOrderStatus(transition.old_status)
+        snapshot = headers_before.get(work_order.id)
+        if snapshot is not None:
+            for field, value in snapshot.items():
+                setattr(work_order, field, value)
         withheld += 1
         logger.error(
             "Reconcile job withheld completion of work order %s for company %s: no labor user to attribute the finished-goods receipt",
@@ -313,6 +325,8 @@ def _apply_inventory(
                 continue
             user_id = users_by_work_order.get(work_order.id)
             if user_id is None:
+                # Receipt-exempt completions may have no labor. There is no
+                # created_by to stamp, and those jobs do not receive finished goods.
                 continue
             apply_completion_inventory_effects(db, work_order, user_id=user_id, company_id=company_id, audit=audit)
     except Exception as exc:
@@ -349,59 +363,3 @@ def _apply_cost(
         report_reconcile_leg_failure(
             logger, "cost_rollup", exc, company_id=company_id, user=None, transitions=transitions
         )
-
-
-def _retry_missing_completion_effects(db: Session, company_id: int) -> int:
-    """Apply a finished-goods receipt a previous pass could not attribute.
-
-    A terminal work order is not loaded by the open-work reconcile, so a skipped
-    receipt would otherwise never be retried. Laser dispatch pools and batch-pool
-    children do not receive finished goods; they are left alone.
-    """
-    received_ids = {
-        row[0]
-        for row in db.query(InventoryTransaction.reference_id).filter(
-            InventoryTransaction.company_id == company_id,
-            InventoryTransaction.reference_type == "work_order",
-            InventoryTransaction.transaction_type == TransactionType.RECEIVE,
-            InventoryTransaction.reference_id.isnot(None),
-        )
-    }
-    candidates = (
-        db.query(WorkOrder)
-        .filter(
-            WorkOrder.company_id == company_id,
-            WorkOrder.is_deleted == False,  # noqa: E712
-            WorkOrder.status.in_(RECEIPT_RETRY_STATUSES),
-        )
-        .order_by(WorkOrder.id.asc())
-        .all()
-    )
-    missing = [
-        work_order
-        for work_order in candidates
-        if work_order.id not in received_ids
-        and float(work_order.quantity_complete or 0) > 0
-        and not is_laser_dispatch_work_order(work_order)
-        and not is_batch_pool_work_order(work_order)
-    ]
-    if not missing:
-        return 0
-    applied = 0
-    try:
-        with db.begin_nested():
-            rollup_enabled = is_labor_cost_rollup_enabled(company_id, db=db)
-        audit = AuditService(db, user=None, company_id=company_id)
-        for work_order in missing:
-            user_id = _labor_user_id(db, company_id, work_order.id)
-            if user_id is None:
-                continue
-            apply_completion_inventory_effects(db, work_order, user_id=user_id, company_id=company_id, audit=audit)
-            if rollup_enabled:
-                rollup_labor_hours_from_evidence(db, work_order)
-                apply_completion_cost_rollup(db, work_order, company_id=company_id, user_id=user_id, audit=audit)
-            applied += 1
-    except Exception as exc:
-        report_reconcile_leg_failure(logger, "receipt_retry", exc, company_id=company_id, user=None, transitions=[])
-        return 0
-    return applied
