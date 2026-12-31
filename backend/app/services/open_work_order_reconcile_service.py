@@ -13,11 +13,13 @@ person whose labor the evidence records — never to whoever happened to open a
 screen, and never to a user taken from a different work order in the same pass.
 
 A completion whose inventory effects need a ``created_by`` and has no labor user
-is not committed. That includes a finished-goods receipt, an open material tie,
-and an armed BOM backflush. The work order stays open, with its pre-completion
-header restored, and the next pass retries it. A laser pool, batch-pool child,
-or zero-quantity job with none of those effects can complete without a labor
-user. Historical terminal work orders are not rewritten.
+is not committed. That includes a finished-goods receipt, a material tie that
+still has quantity to consume, and an armed BOM backflush whose basis includes
+operation scrap. A fully consumed tie does not hold the job open. The work
+order stays open, with its pre-completion header restored, and the next pass
+retries it. A laser pool, batch-pool child, or zero-quantity job with none of
+those effects can complete without a labor user. Historical terminal work
+orders are not rewritten.
 
 DRAFT work orders are not loaded. The promotion rule itself also refuses to
 promote a DRAFT or terminal work order.
@@ -32,15 +34,21 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.cache import invalidate_work_centers_cache
+from app.db.ledger_filter import LEDGER_QUANTITY_EPSILON
 from app.models.part import Part
 from app.models.time_entry import TimeEntry
 from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.services.audit_service import AuditService
 from app.services.completion_cost_service import apply_completion_cost_rollup, rollup_labor_hours_from_evidence
-from app.services.completion_inventory_service import apply_completion_inventory_effects
+from app.services.completion_inventory_service import (
+    _backflush_basis,
+    apply_completion_inventory_effects,
+    net_consumed_quantity_for_allocation,
+)
 from app.services.completion_quality_service import record_reconcile_labor_data_quality
 from app.services.completion_signal_service import record_parent_children_complete
 from app.services.labor_cost_service import is_labor_cost_rollup_enabled
+from app.services.material_consumption_service import _live_consumption_target, open_allocations_for_work_order
 from app.services.operational_event_service import OperationalEventService
 from app.services.quality_gate_service import record_reconcile_inspection_exception
 from app.services.scheduling_service import SchedulingService
@@ -127,17 +135,15 @@ def _needs_finished_goods_receipt(work_order: WorkOrder) -> bool:
 def _completion_needs_inventory_actor(db: Session, company_id: int, work_order: WorkOrder) -> bool:
     """True when completion would write an inventory row that needs ``created_by``.
 
-    A finished-goods receipt is one such write. Open material ties are another,
-    including on laser pools and batch-pool children, whose receipt and BOM
-    backflush are skipped. An armed backflush on a production job is the third:
-    its basis is ``quantity_complete + quantity_scrapped``, so a zero-good job
-    can still consume material.
+    A finished-goods receipt is one such write. A material tie is another, but
+    only while its remaining delta is positive: a fully consumed tie stays OPEN
+    and the writers post nothing. An armed backflush on a production job is the
+    third. Its basis is ``_backflush_basis``, which adds scrap summed from the
+    operations because the header scrap column is not rolled up.
     """
     if _needs_finished_goods_receipt(work_order):
         return True
-    from app.services.material_consumption_service import open_allocations_for_work_order
-
-    if open_allocations_for_work_order(db, work_order.id, company_id):
+    if _tie_still_needs_consumption(db, company_id, work_order):
         return True
     if is_laser_dispatch_work_order(work_order) or is_batch_pool_work_order(work_order):
         return False
@@ -146,8 +152,23 @@ def _completion_needs_inventory_actor(db: Session, company_id: int, work_order: 
         part = db.query(Part).filter(Part.id == work_order.part_id, Part.company_id == company_id).first()
     if part is None or not bool(getattr(part, "backflush_components", False)):
         return False
-    basis = float(work_order.quantity_complete or 0) + float(work_order.quantity_scrapped or 0)
-    return basis > 0
+    return _backflush_basis(work_order) > LEDGER_QUANTITY_EPSILON
+
+
+def _tie_still_needs_consumption(db: Session, company_id: int, work_order: WorkOrder) -> bool:
+    """True when an OPEN tie would still post an ISSUE on completion."""
+    operations = {operation.id: operation for operation in (work_order.operations or []) if operation.id is not None}
+    for allocation in open_allocations_for_work_order(db, work_order.id, company_id):
+        if allocation.work_order_operation_id is None:
+            already = net_consumed_quantity_for_allocation(db, allocation_id=allocation.id, company_id=company_id)
+            if float(allocation.qty_planned or 0) - already > LEDGER_QUANTITY_EPSILON:
+                return True
+            continue
+        operation = operations.get(allocation.work_order_operation_id)
+        target = _live_consumption_target(allocation, operation)
+        if target - float(allocation.qty_consumed or 0) > LEDGER_QUANTITY_EPSILON:
+            return True
+    return False
 
 
 def _evidence_users_by_work_order(db: Session, company_id: int, transitions: list[StatusTransition]) -> dict[int, int]:

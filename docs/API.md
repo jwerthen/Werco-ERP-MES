@@ -11454,7 +11454,7 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > attributed to the requesting user and tagged `source = "reconcile_on_read"`. The worker job
 > `reconcile_open_work_orders_job` writes the same status change with `user_id` null, `source = "reconcile_job"`,
 > and `actor = "reconcile_worker"`. Each finished-goods receipt is attributed to the labor on that work order.
-> A completion whose inventory effects need a `created_by` and has no labor user is not committed; the work order stays open and a later pass retries it. That includes a finished-goods receipt, an open material tie, and an armed BOM backflush. A laser pool, batch-pool child, or zero-quantity job with none of those effects can complete without a labor user. Historical terminal work orders are not rewritten. A read-path reconcile is
+> A completion whose inventory effects need a `created_by` and has no labor user is not committed; the work order stays open and a later pass retries it. That includes a finished-goods receipt, a material tie that still has quantity to consume, and an armed BOM backflush whose basis includes operation scrap. A fully consumed tie does not hold the job open. A laser pool, batch-pool child, or zero-quantity job with none of those effects can complete without a labor user. Historical terminal work orders are not rewritten. A read-path reconcile is
 > best-effort: if its write fails it is rolled back silently and the read still returns **200**.
 >
 > **`/shop-floor/dashboard` caching.** The dashboard supports conditional requests:

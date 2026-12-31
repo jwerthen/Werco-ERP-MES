@@ -448,3 +448,72 @@ def test_reconcile_job_withholds_a_tied_laser_job_until_labor_can_consume_the_ti
     assert issues
     assert {row.created_by for row in issues} == {user.id}
     assert _receipts(db_session, wo.id) == []
+
+
+def test_reconcile_job_completes_a_laser_job_whose_tie_is_already_consumed(db_session: Session):
+    user = make_user(db_session)
+    _part, wo, op, _wc = _finished_job(db_session, user=user, suffix="DONE")
+    wo.work_order_type = WorkOrderType.LASER_CUTTING.value
+    wo.part_id = None
+    op.status = OperationStatus.COMPLETE
+    op.quantity_complete = 4
+    sheet = Part(
+        part_number=f"DR-SHEET-{_next()}",
+        name="consumed sheet",
+        part_type="raw_material",
+        unit_of_measure="each",
+        is_active=True,
+        company_id=user.company_id,
+    )
+    db_session.add(sheet)
+    db_session.flush()
+    db_session.add(
+        WorkOrderMaterialAllocation(
+            company_id=user.company_id,
+            work_order_id=wo.id,
+            work_order_operation_id=op.id,
+            part_id=sheet.id,
+            source=AllocationSource.NEST,
+            status=AllocationStatus.OPEN,
+            qty_per_run=1.0,
+            qty_planned=4.0,
+            unit_of_measure="each",
+            qty_consumed=4.0,
+        )
+    )
+    db_session.commit()
+
+    result = reconcile_open_work_orders(db_session, COMPANY_A)
+    assert result["committed"] is True
+    db_session.expire_all()
+    assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.COMPLETE
+    issues = (
+        db_session.query(InventoryTransaction)
+        .filter(
+            InventoryTransaction.company_id == COMPANY_A,
+            InventoryTransaction.part_id == sheet.id,
+            InventoryTransaction.transaction_type == TransactionType.ISSUE,
+        )
+        .all()
+    )
+    assert issues == []
+
+
+def test_reconcile_job_withholds_a_zero_good_job_whose_operation_scrap_still_backflushes(db_session: Session):
+    user = make_user(db_session)
+    part, wo, op, _wc = _finished_job(db_session, user=user, suffix="SCRAP")
+    part.backflush_components = True
+    wo.quantity_complete = 0
+    wo.quantity_scrapped = 0
+    op.status = OperationStatus.COMPLETE
+    op.quantity_complete = 0
+    op.quantity_scrapped = 4
+    op.quantity_short_declared = 4
+    db_session.commit()
+
+    reconcile_open_work_orders(db_session, COMPANY_A)
+    db_session.expire_all()
+    stored = db_session.get(WorkOrder, wo.id)
+    assert stored.status != WorkOrderStatus.COMPLETE
+    assert float(stored.quantity_complete or 0) == 0
+    assert _receipts(db_session, wo.id) == []
