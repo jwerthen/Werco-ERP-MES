@@ -14,7 +14,9 @@
  * line — names it: `CNC#` and the program number, or the CNC file name, `Rev` only
  * after a replacement, and the nest name when it differs from the CNC number. A
  * different nest checked in on the same machine is named there too. Extra people who
- * are not on a different nest stay "+N".
+ * are not on a different nest stay "+N". Each CNC number is a button that opens that
+ * nest's stored PDF; the PDF is fetched only on that click, and the click does not
+ * follow the tile's machine or work-order link.
  * The machine name is a stretched link over the whole tile to the screen where its queue
  * is worked: the Dispatch Board's machine view filtered to it, or — for a viewer who cannot
  * dispatch — the Scheduling queue filtered to it.
@@ -31,10 +33,11 @@
  * says Idle and sorts with the idle machines. Work-center status is only available,
  * in use, maintenance, or offline, and a held work order is not a machine status.
  */
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { WrenchScrewdriverIcon } from '@heroicons/react/24/outline';
 import { CockpitPanel } from '../../cockpit';
 import { EmptyState } from '../../ui';
+import LaserNestPdfModal from '../../laser/LaserNestPdfModal';
 import type { ActiveAssignment, DashboardData, WorkCenterStatus } from '../../../types';
 import type { ActiveDowntimeEvent } from '../../../types/dashboardWidgetData';
 import type { WallboardResponse, WallboardWorkCenter } from '../../../types/wallboard';
@@ -129,30 +132,43 @@ function nestCncToken(nest: AssignmentNest): string | null {
   return file || null;
 }
 
-/** Lead nest only. Revision stays off until the nest has been replaced. */
-function leadNestLabel(nest: AssignmentNest): string | null {
-  const cnc = nest.cnc_number?.trim() ?? '';
-  const name = nest.nest_name?.trim() ?? '';
-  const parts = [
-    nestCncToken(nest),
-    isRevisedNest(nest.revision) ? `Rev ${nestRevisionLabel(nest.revision)}` : null,
-    name && name !== cnc ? name : null,
-  ].filter((part): part is string => Boolean(part));
-  return parts.length > 0 ? parts.join(' · ') : null;
-}
+type NestLineSegment = { kind: 'text'; text: string } | { kind: 'cnc'; nestId: number; label: string };
 
 /**
  * The second line for a running tile, and how many extra people stay "+N".
  * No line unless the lead clock-in is a nest. Each other nest id is named once
  * by its CNC token, and every person on that named nest is covered by the name.
  * A coworker on the lead's own nest, and anyone not on a nest, stays in "+N".
+ * CNC tokens stay separate so each one can open its own nest PDF.
  */
-function runningNestSummary(assignments: ActiveAssignment[]): { nestLine: string | null; extraCount: number } {
+function runningNestSummary(assignments: ActiveAssignment[]): {
+  segments: NestLineSegment[];
+  extraCount: number;
+} {
   const leadNest = assignments[0]?.operation.laser_nest ?? null;
-  if (!leadNest) return { nestLine: null, extraCount: Math.max(assignments.length - 1, 0) };
+  if (!leadNest) return { segments: [], extraCount: Math.max(assignments.length - 1, 0) };
+
+  const segments: NestLineSegment[] = [];
+  const pushText = (text: string) => {
+    if (text) segments.push({ kind: 'text', text });
+  };
+  const leadToken = nestCncToken(leadNest);
+  if (leadToken && leadNest.id != null) {
+    segments.push({ kind: 'cnc', nestId: leadNest.id, label: leadToken });
+  } else if (leadToken) {
+    pushText(leadToken);
+  }
+  const leadName = leadNest.nest_name?.trim() ?? '';
+  const leadCnc = leadNest.cnc_number?.trim() ?? '';
+  if (isRevisedNest(leadNest.revision)) pushText(`Rev ${nestRevisionLabel(leadNest.revision)}`);
+  if (leadName && leadName !== leadCnc) {
+    if (!leadToken && leadNest.id != null) segments.push({ kind: 'cnc', nestId: leadNest.id, label: leadName });
+    else pushText(leadName);
+  } else if (!leadToken && leadName && leadNest.id != null) {
+    segments.push({ kind: 'cnc', nestId: leadNest.id, label: leadName });
+  }
 
   const namedOthers = new Set<number>();
-  const extras: string[] = [];
   let extraCount = 0;
   for (const assignment of assignments.slice(1)) {
     const nest = assignment.operation.laser_nest;
@@ -162,17 +178,61 @@ function runningNestSummary(assignments: ActiveAssignment[]): { nestLine: string
       const token = nestCncToken(nest) || nest.nest_name?.trim() || null;
       if (token) {
         namedOthers.add(nest.id);
-        extras.push(token);
+        segments.push({ kind: 'cnc', nestId: nest.id, label: token });
         continue;
       }
     }
     extraCount += 1;
   }
-  const nestLine = [leadNestLabel(leadNest), ...extras].filter(Boolean).join(' · ') || null;
-  return { nestLine, extraCount };
+  return { segments, extraCount };
 }
 
-function MachineTile({ model, nowMs }: { model: MachineTileModel; nowMs: number }) {
+function nestLineText(segments: NestLineSegment[]): string {
+  return segments.map(segment => (segment.kind === 'cnc' ? segment.label : segment.text)).join(' · ');
+}
+
+// The hit area is the button box itself. An expanded invisible overlay would
+// cover the work-order link above and a wrapped CNC button on the line before.
+// Long file or nest names wrap inside the tile so the whole label stays readable.
+const CNC_BUTTON_CLASS =
+  'relative z-10 inline-block max-w-full min-h-8 whitespace-normal break-words rounded-sm px-0.5 py-1 text-left font-mono text-fd-blue underline decoration-fd-blue/70 underline-offset-2 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue [@media(pointer:fine)]:min-h-0 [@media(pointer:fine)]:py-0';
+
+function NestCncButton({
+  nestId,
+  label,
+  onOpen,
+}: {
+  nestId: number;
+  label: string;
+  onOpen: (nestId: number, label: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={CNC_BUTTON_CLASS}
+      aria-haspopup="dialog"
+      aria-label={`Open nest PDF for ${label}`}
+      title="View nest PDF"
+      onClick={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        onOpen(nestId, label);
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+
+function MachineTile({
+  model,
+  nowMs,
+  onOpenNestPdf,
+}: {
+  model: MachineTileModel;
+  nowMs: number;
+  onOpenNestPdf: (nestId: number, label: string) => void;
+}) {
   const { canOpen } = useDashboardWidgetEnv();
   const { center, state, assignments, downtime, wallboard } = model;
   const meta = STATE_META[state];
@@ -180,6 +240,7 @@ function MachineTile({ model, nowMs }: { model: MachineTileModel; nowMs: number 
   const lead = assignments[0];
   const queued = center.queued_operations ?? wallboard?.queued_count ?? 0;
   const nestSummary = state === 'running' && lead ? runningNestSummary(assignments) : null;
+  const nestLine = nestSummary && nestSummary.segments.length > 0 ? nestLineText(nestSummary.segments) : null;
 
   let detail: React.ReactNode;
   if (state === 'down') {
@@ -243,8 +304,19 @@ function MachineTile({ model, nowMs }: { model: MachineTileModel; nowMs: number 
         </span>
       </div>
       <p className="truncate text-xs text-slate-400">{detail}</p>
-      {nestSummary?.nestLine && (
-        <p className="break-words font-mono text-xs text-slate-300">{nestSummary.nestLine}</p>
+      {nestLine && nestSummary && (
+        <p className="break-words font-mono text-xs text-slate-300">
+          {nestSummary.segments.map((segment, index) => (
+            <React.Fragment key={`${segment.kind}-${index}`}>
+              {index > 0 && ' · '}
+              {segment.kind === 'cnc' ? (
+                <NestCncButton nestId={segment.nestId} label={segment.label} onOpen={onOpenNestPdf} />
+              ) : (
+                segment.text
+              )}
+            </React.Fragment>
+          ))}
+        </p>
       )}
       {progress && (
         <div className="flex items-center gap-2">
@@ -295,46 +367,67 @@ export function MachineStatusPanel({ data }: { data: DashboardData }) {
   const counts = STATE_ORDER.map(state => ({ state, count: models.filter(model => model.state === state).length }));
   const headerHref = firstOpenable(canOpen, ['/dispatch?view=machines', '/scheduling']);
   const stale = isStale(downtimeSource.state) || isStale(wallboardSource.state);
+  const [preview, setPreview] = useState<{ nestId: number; label: string } | null>(null);
 
   return (
-    <CockpitPanel
-      title="Machine status"
-      subtitle={stale ? 'Last verified · refresh failed' : `${models.length} machine${models.length === 1 ? '' : 's'}`}
-      headerExtra={
-        headerHref ? (
-          <PanelAction
-            href={headerHref}
-            label={headerHref.startsWith('/dispatch') ? 'Dispatch board' : 'Scheduling'}
-            ariaLabel={
-              headerHref.startsWith('/dispatch') ? 'Open the dispatch board' : 'Open machine queues in scheduling'
-            }
+    <>
+      <CockpitPanel
+        title="Machine status"
+        subtitle={
+          stale ? 'Last verified · refresh failed' : `${models.length} machine${models.length === 1 ? '' : 's'}`
+        }
+        headerExtra={
+          headerHref ? (
+            <PanelAction
+              href={headerHref}
+              label={headerHref.startsWith('/dispatch') ? 'Dispatch board' : 'Scheduling'}
+              ariaLabel={
+                headerHref.startsWith('/dispatch') ? 'Open the dispatch board' : 'Open machine queues in scheduling'
+              }
+            />
+          ) : undefined
+        }
+      >
+        {models.length === 0 ? (
+          <EmptyState
+            icon={WrenchScrewdriverIcon}
+            title="No machines set up"
+            description="Active work centers appear here with what each one is running."
           />
-        ) : undefined
-      }
-    >
-      {models.length === 0 ? (
-        <EmptyState
-          icon={WrenchScrewdriverIcon}
-          title="No machines set up"
-          description="Active work centers appear here with what each one is running."
-        />
-      ) : (
-        <div className="space-y-2">
-          <ul aria-label="Machines" className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-1 2xl:grid-cols-2">
-            {models.map(model => (
-              <MachineTile key={model.center.id} model={model} nowMs={nowMs} />
-            ))}
-          </ul>
-          <ul aria-label="Machine status legend" className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-400">
-            {counts.map(({ state, count }) => (
-              <li key={state} className="flex items-center gap-1">
-                <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${STATE_META[state].dot}`} />
-                {STATE_META[state].label} <span className="tabular-nums text-slate-300">{count}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </CockpitPanel>
+        ) : (
+          <div className="space-y-2">
+            <ul
+              aria-label="Machines"
+              className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-1 2xl:grid-cols-2"
+            >
+              {models.map(model => (
+                <MachineTile
+                  key={model.center.id}
+                  model={model}
+                  nowMs={nowMs}
+                  onOpenNestPdf={(nestId, label) => setPreview({ nestId, label })}
+                />
+              ))}
+            </ul>
+            <ul
+              aria-label="Machine status legend"
+              className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-400"
+            >
+              {counts.map(({ state, count }) => (
+                <li key={state} className="flex items-center gap-1">
+                  <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${STATE_META[state].dot}`} />
+                  {STATE_META[state].label} <span className="tabular-nums text-slate-300">{count}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </CockpitPanel>
+      <LaserNestPdfModal
+        laserNestId={preview?.nestId ?? null}
+        title={preview?.label ?? 'Laser nest'}
+        onClose={() => setPreview(null)}
+      />
+    </>
   );
 }

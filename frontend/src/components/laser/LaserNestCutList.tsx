@@ -281,12 +281,25 @@ function NestRow({ entry, expanded, onToggle, onViewPdf, onViewHistory, renderAc
           finished ? 'opacity-70' : ''
         }`}
       >
-        <span
-          className="col-span-2 min-w-0 truncate font-mono text-sm font-bold text-fd-ink lg:col-span-1 lg:col-start-1 lg:row-start-1"
-          title={label}
-        >
-          {label}
-        </span>
+        {nest.has_document ? (
+          <button
+            type="button"
+            onClick={() => onViewPdf(nest.id)}
+            aria-haspopup="dialog"
+            aria-label={`Open nest PDF for CNC# ${label}`}
+            title="View nest PDF"
+            className="col-span-2 min-w-0 truncate text-left font-mono text-sm font-bold text-fd-blue underline decoration-fd-blue/70 underline-offset-2 hover:text-fd-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fd-blue lg:col-span-1 lg:col-start-1 lg:row-start-1"
+          >
+            {label}
+          </button>
+        ) : (
+          <span
+            className="col-span-2 min-w-0 truncate font-mono text-sm font-bold text-fd-ink lg:col-span-1 lg:col-start-1 lg:row-start-1"
+            title={label}
+          >
+            {label}
+          </span>
+        )}
 
         <div className="col-start-3 row-start-1 flex items-center gap-2 lg:col-start-5">
           <div

@@ -61,7 +61,7 @@ Top to bottom:
      running machine stays above a queued one, and a queued one stays above an idle machine with
      nothing waiting. A running tile names the job,
      the operator ("+N" for more) and the operation's own progress (see
-     [Progress is operation-scoped](#progress-is-operation-scoped)). When that clock-in is a laser nest, a second line (not the truncated work-order line) names it — `CNC#` and the program number, or the CNC file name, `Rev` only after a replacement, and the nest name when it differs from the CNC number — and names any other nest checked in on that machine; extra people who are not on a different nest stay `+N`. A legend counts each state.
+     [Progress is operation-scoped](#progress-is-operation-scoped)). When that clock-in is a laser nest, a second line (not the truncated work-order line) names it — `CNC#` and the program number, or the CNC file name, `Rev` only after a replacement, and the nest name when it differs from the CNC number — and names any other nest checked in on that machine; extra people who are not on a different nest stay `+N`. Each CNC number is a button: click, Enter, or tap opens that nest's stored PDF in the in-app viewer (`GET /laser-nests/{id}/document`, loaded only on that click). The click does not follow the machine or work-order link. Closing the viewer returns to the dashboard. A nest with no PDF, or a PDF the viewer may not open, shows "Nest PDF not available" rather than an empty frame. A legend counts each state.
 5. **Today's output** beside **Machine load · next 7 days** (half each).
    - *Today's output* — the wallboard's plant-wide `today` block for the current production day:
      operations done, pieces done, WOs completed, operators on the clock, hours logged, receipts and
@@ -98,6 +98,7 @@ does.
 | Late jobs: header | `/due-dates?view=board&only=risk` |
 | Machine status: a machine tile | `/dispatch?view=machines&machine=<id>`, else `/scheduling?work_center=<id>` for a viewer who cannot dispatch |
 | Machine status: running job | `/work-orders/:id` |
+| Machine status: a nest CNC number | Opens that nest's stored PDF in place; does not navigate |
 | Machine status: header | `/dispatch?view=machines`, else `/scheduling` |
 | Today's output: header, operations, pieces | `/analytics/production` |
 | Today's output: WOs completed | `/work-orders?status=complete&cots=1` |
