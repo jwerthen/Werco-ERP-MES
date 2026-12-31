@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token
 from app.models.company import Company
+from app.models.inventory import InventoryTransaction, TransactionType
+from app.models.operational_event import OperationalEvent
 from app.models.part import Part
 from app.models.user import User, UserRole
 from app.models.work_center import WorkCenter
@@ -28,6 +30,7 @@ from app.models.work_order import (
     WorkOrderType,
 )
 from app.services.open_work_order_reconcile_service import reconcile_open_work_orders
+from tests.api.completion_test_helpers import make_closed_time_entry
 
 pytestmark = [pytest.mark.api, pytest.mark.requires_db]
 
@@ -186,9 +189,145 @@ def test_turning_sequencing_off_promotes_without_a_dashboard_read(client: TestCl
 
 
 def test_reconcile_job_is_registered_on_the_worker():
-    from app.worker import ALL_CRON_JOBS, WorkerSettings, reconcile_open_work_orders_job
+    from app.worker import ALL_CRON_JOBS, WorkerSettings, reconcile_open_work_orders_job, select_cron_jobs
 
     assert reconcile_open_work_orders_job in WorkerSettings.functions
     matches = [job for job in ALL_CRON_JOBS if job.name == "cron:reconcile_open_work_orders_job"]
     assert len(matches) == 1
     assert matches[0].second == {0, 30}
+    default_names = {job.name for job in select_cron_jobs("")}
+    all_names = {job.name for job in select_cron_jobs("all")}
+    assert "cron:reconcile_open_work_orders_job" in default_names
+    assert default_names == all_names == {job.name for job in ALL_CRON_JOBS}
+    allowlist = {job.name for job in select_cron_jobs("check_hank_watches_job")}
+    assert "cron:reconcile_open_work_orders_job" not in allowlist
+
+
+def _finished_job(db: Session, *, user: User, suffix: str, quantity: float = 4) -> tuple:
+    n = _next()
+    part = Part(
+        part_number=f"DR-FG-{suffix}-{n}",
+        name="finished part",
+        part_type="manufactured",
+        unit_of_measure="each",
+        is_active=True,
+        company_id=user.company_id,
+    )
+    wc = WorkCenter(
+        name=f"DR-FG-WC-{suffix}-{n}",
+        code=f"DR-FG-WC-{suffix}-{n}",
+        work_center_type="press_brake",
+        hourly_rate=100,
+        capacity_hours_per_day=8.0,
+        is_active=True,
+        company_id=user.company_id,
+    )
+    db.add_all([part, wc])
+    db.flush()
+    wo = WorkOrder(
+        work_order_number=f"DR-FG-{suffix}-{n:05d}",
+        part_id=part.id,
+        work_order_type=WorkOrderType.PRODUCTION.value,
+        quantity_ordered=quantity,
+        quantity_complete=0,
+        status=WorkOrderStatus.IN_PROGRESS,
+        priority=3,
+        due_date=date.today() + timedelta(days=7),
+        company_id=user.company_id,
+    )
+    db.add(wo)
+    db.flush()
+    op = WorkOrderOperation(
+        work_order_id=wo.id,
+        work_center_id=wc.id,
+        sequence=10,
+        operation_number="10",
+        name="Finish",
+        status=OperationStatus.IN_PROGRESS,
+        company_id=user.company_id,
+    )
+    db.add(op)
+    db.flush()
+    return part, wo, op, wc
+
+
+def _receipts(db: Session, work_order_id: int) -> list:
+    return (
+        db.query(InventoryTransaction)
+        .filter(
+            InventoryTransaction.reference_type == "work_order",
+            InventoryTransaction.reference_id == work_order_id,
+            InventoryTransaction.transaction_type == TransactionType.RECEIVE,
+        )
+        .all()
+    )
+
+
+def test_reconcile_job_attributes_each_receipt_to_that_work_orders_labor(db_session: Session):
+    first = make_user(db_session)
+    second = make_user(db_session)
+    _part_a, wo_a, op_a, wc_a = _finished_job(db_session, user=first, suffix="A")
+    _part_b, wo_b, op_b, wc_b = _finished_job(db_session, user=second, suffix="B")
+    make_closed_time_entry(db_session, user=first, op=op_a, wo=wo_a, wc=wc_a, quantity_produced=4, commit=False)
+    make_closed_time_entry(db_session, user=second, op=op_b, wo=wo_b, wc=wc_b, quantity_produced=4, commit=False)
+    db_session.commit()
+
+    result = reconcile_open_work_orders(db_session, COMPANY_A)
+    assert result["committed"] is True
+
+    db_session.expire_all()
+    assert db_session.get(WorkOrder, wo_a.id).status == WorkOrderStatus.COMPLETE
+    assert db_session.get(WorkOrder, wo_b.id).status == WorkOrderStatus.COMPLETE
+    assert {row.created_by for row in _receipts(db_session, wo_a.id)} == {first.id}
+    assert {row.created_by for row in _receipts(db_session, wo_b.id)} == {second.id}
+    events = (
+        db_session.query(OperationalEvent)
+        .filter(
+            OperationalEvent.work_order_id.in_([wo_a.id, wo_b.id]),
+            OperationalEvent.event_type == "work_order_completed",
+        )
+        .all()
+    )
+    by_wo = {event.work_order_id: event.user_id for event in events}
+    assert by_wo[wo_a.id] == first.id
+    assert by_wo[wo_b.id] == second.id
+
+
+def test_reconcile_job_does_not_commit_a_completion_without_labor_and_retries_the_receipt(db_session: Session):
+    user = make_user(db_session)
+    _part, wo, op, wc = _finished_job(db_session, user=user, suffix="RETRY")
+    op.status = OperationStatus.COMPLETE
+    op.quantity_complete = 4
+    db_session.commit()
+
+    reconcile_open_work_orders(db_session, COMPANY_A)
+    db_session.expire_all()
+    stored = db_session.get(WorkOrder, wo.id)
+    assert stored.status != WorkOrderStatus.COMPLETE
+    assert _receipts(db_session, wo.id) == []
+
+    make_closed_time_entry(db_session, user=user, op=op, wo=wo, wc=wc, quantity_produced=4)
+    second = reconcile_open_work_orders(db_session, COMPANY_A)
+    assert second["committed"] is True
+    db_session.expire_all()
+    assert db_session.get(WorkOrder, wo.id).status == WorkOrderStatus.COMPLETE
+    assert {row.created_by for row in _receipts(db_session, wo.id)} == {user.id}
+
+
+def test_reconcile_job_retries_a_finished_goods_receipt_left_off_a_terminal_work_order(db_session: Session):
+    user = make_user(db_session)
+    part, wo, op, wc = _finished_job(db_session, user=user, suffix="MISS")
+    op.status = OperationStatus.COMPLETE
+    op.quantity_complete = 4
+    wo.status = WorkOrderStatus.COMPLETE
+    wo.quantity_complete = 4
+    db_session.commit()
+    make_closed_time_entry(db_session, user=user, op=op, wo=wo, wc=wc, quantity_produced=4)
+    assert _receipts(db_session, wo.id) == []
+
+    result = reconcile_open_work_orders(db_session, COMPANY_A)
+    assert result["committed"] is True
+    db_session.expire_all()
+    receipts = _receipts(db_session, wo.id)
+    assert {row.created_by for row in receipts} == {user.id}
+    assert receipts[0].part_id == part.id

@@ -198,7 +198,7 @@ table, this table wins.
 |---|---|---|---|---|
 | `relay_pending_notifications_job` | every 5 min | Re-enqueues catalog events whose after-commit enqueue was lost (`notified_at IS NULL`). Bounded: 24 h floor, 2 min grace, 500 a pass. | **Yes** | Nothing. |
 | `escalate_andon_sla_job` | every 5 min | Escalates OPEN (unacknowledged) Andon calls (`raised_via` and `sla_minutes` set) whose lead / supervisor / manager SLA has elapsed from `andon_raised_at` (falls back to `reported_at` on a pre-158 row). Ordinary holds are skipped. Writes `escalation_tier`, emits `work_order_blocker_escalated` (`wo.blocker_escalated`). The live board picks the new tier up on its poll. Does not send Labor AI email. | **Yes** | Migrations 157 and 158. |
-| `reconcile_open_work_orders_job` | every 30 s (`:00` and `:30`) | Reconciles every open (RELEASED / IN_PROGRESS / ON_HOLD) work order of each active company from durable completion evidence, including the READY heal. Same implementation as the remaining read-path reconciles. Does not promote a DRAFT. Audit rows are the `reconcile_worker` system actor (`user_id` null). A finished-goods receipt is attributed to the user on the contributing time entry. Creates no purchase order and no work order. `GET /shop-floor/dashboard` no longer runs this scan. | **Yes** | Nothing. An allowlist must name this job or the dashboard will show stored state until a work-order or operations read heals it. |
+| `reconcile_open_work_orders_job` | every 30 s (`:00` and `:30`) | Reconciles every open (RELEASED / IN_PROGRESS / ON_HOLD) work order of each active company from durable completion evidence, including the READY heal. Same implementation as the remaining read-path reconciles. Does not promote a DRAFT. Audit rows are the `reconcile_worker` system actor (`user_id` null). A finished-goods receipt is attributed to the user on that work order's own contributing time entry. A completion with no labor user is not committed; a later pass retries it. A terminal work order that is still missing its receipt is retried on a later pass once that labor names a user. Creates no purchase order and no work order. `GET /shop-floor/dashboard` no longer runs this scan. | **Yes** | Nothing. An allowlist must name this job or the dashboard will show stored state until a work-order or operations read heals it. |
 | `check_hank_watches_job` | every 5 min | Checks at most 100 saved personal watches; a match is one private in-app notice. No email, no business write. | **Yes** | Migration 109 (already applied). |
 | `run_oee_auto_calc_job` | 02:30 daily | Writes each company's previous production day of OEE (`calculation_source='auto'`); never overwrites `manual`. Previous production day only: **no backfill**, so a day it never ran for, or a later labor correction (e.g. a Labor Review set-clock-out), is never re-derived by this cron. | **Yes** | Nothing. |
 | `cleanup_runtime_metrics_job` | 02:15 daily | Physically deletes anonymous browser performance samples older than 30 days. | **Yes** | Nothing. |
@@ -252,7 +252,7 @@ cap. Run the counts in §4 before arming them.
 `WORKER_CRON_JOBS` narrows the schedule. It has **two shapes**: name the crons you want (an
 allowlist), or start from everything and subtract the ones you don't (a denylist, `-` prefix).
 
-- unset or `all` → every cron (**the default — this changes nothing about what was declared**)
+- unset or `all` → every cron (**the default — this changes nothing about what was declared**). The default is `all`, not an allowlist, and it includes `reconcile_open_work_orders_job`. An allowlist arms only the jobs it names, so that job has to be listed.
 - `none` → no crons at all. The worker still drains enqueue-driven jobs (notifications,
   webhooks, labels, completion signals), which correspond to something a user actually did.
   **This is the correct value for the first boot.**
@@ -283,7 +283,7 @@ case/whitespace rules: `docs/ENVIRONMENT_VARIABLES.md` → Background worker (AR
 > **The `SUPPRESSED` log line reads correctly for either shape.** It diffs the registered
 > crons against `ALL_CRON_JOBS` by object identity, and the denylist path filters that same
 > list rather than rebuilding it, so what it prints is exact:
-> `ARQ worker cron: 1 of 19 cron jobs SUPPRESSED by WORKER_CRON_JOBS='all,-run_mrp_review_job': cron:run_mrp_review_job`
+> `ARQ worker cron: 1 of 20 cron jobs SUPPRESSED by WORKER_CRON_JOBS='all,-run_mrp_review_job': cron:run_mrp_review_job`
 
 ---
 
