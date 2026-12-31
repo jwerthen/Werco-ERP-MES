@@ -1,4 +1,4 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { MagnifyingGlassIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { FormField } from '../ui';
 import type { WorkOrderOperation } from '../../types';
@@ -24,6 +24,7 @@ export interface WorkOrderJumpSearchProps {
 export function WorkOrderJumpSearch({ operations, nestJob, onJump, onClearHighlight }: WorkOrderJumpSearchProps) {
   const [query, setQuery] = useState('');
   const [resultsOpen, setResultsOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
   const matches = useMemo(() => buildWorkOrderJumpMatches(operations), [operations]);
   const results = useMemo(() => filterWorkOrderJumpMatches(matches, query), [matches, query]);
@@ -32,20 +33,40 @@ export function WorkOrderJumpSearch({ operations, nestJob, onJump, onClearHighli
     ? 'Nest name, CNC number, program name, or part number. Enter jumps to the first match. Esc clears.'
     : 'Operation name, number, or part number. Enter jumps to the first match. Esc clears.';
 
-  const clear = () => {
+  const clear = useCallback(() => {
     setQuery('');
     setResultsOpen(false);
     onClearHighlight?.();
-  };
+  }, [onClearHighlight]);
 
   const jumpTo = (match: WorkOrderJumpMatch) => {
     setResultsOpen(false);
     onJump(match);
+    inputRef.current?.focus();
   };
 
   const jumpFirst = () => {
     if (results[0]) jumpTo(results[0]);
   };
+
+  // Clicking a match unmounts the focused result button, so focus leaves the
+  // input. Esc still has to clear, including after that click.
+  useEffect(() => {
+    if (!query) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target !== inputRef.current) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+      }
+      event.preventDefault();
+      clear();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [clear, query]);
 
   return (
     <div className="mb-3" data-testid="wo-jump-search">
@@ -58,6 +79,7 @@ export function WorkOrderJumpSearch({ operations, nestJob, onJump, onClearHighli
             />
             <input
               {...field}
+              ref={inputRef}
               type="search"
               value={query}
               autoComplete="off"

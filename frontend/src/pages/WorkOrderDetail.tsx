@@ -898,6 +898,7 @@ export default function WorkOrderDetail() {
   const [deleteNestTarget, setDeleteNestTarget] = useState<LaserNestInfo | null>(null);
   const [highlightedNestId, setHighlightedNestId] = useState<number | null>(null);
   const [highlightedOperationId, setHighlightedOperationId] = useState<number | null>(null);
+  const [nestRevealNonce, setNestRevealNonce] = useState(0);
   const [restoreNestTarget, setRestoreNestTarget] = useState<WorkOrderOperation | null>(null);
   const [holdNestTarget, setHoldNestTarget] = useState<WorkOrderOperation | null>(null);
   const [holdingNestOpId, setHoldingNestOpId] = useState<number | null>(null);
@@ -2836,6 +2837,7 @@ export default function WorkOrderDetail() {
   useEffect(() => {
     setHighlightedNestId(null);
     setHighlightedOperationId(null);
+    setNestRevealNonce(0);
   }, [id]);
 
   const jumpToWorkOrderMatch = useCallback(
@@ -2844,6 +2846,7 @@ export default function WorkOrderDetail() {
       setHighlightedNestId(match.nestId);
       const targetId = match.nestId != null ? `nest-${match.nestId}` : `operation-${match.operationId}`;
       if (match.nestId != null) {
+        setNestRevealNonce(nonce => nonce + 1);
         navigate(
           { pathname: location.pathname, search: location.search, hash: `#nest-${match.nestId}` },
           { replace: true, preventScrollReset: true }
@@ -3415,6 +3418,8 @@ export default function WorkOrderDetail() {
               onViewHistory={setHistoryNestId}
               renderActions={renderNestActions}
               highlightedNestId={highlightedNestId}
+              revealNestId={highlightedNestId}
+              revealNonce={nestRevealNonce}
             />
           </div>
         )}

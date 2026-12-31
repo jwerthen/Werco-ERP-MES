@@ -69,6 +69,23 @@ describe('WorkOrderJumpSearch', () => {
     expect(screen.queryByRole('list', { name: 'Matching nests and operations' })).not.toBeInTheDocument();
   });
 
+  it('Esc clears after a match click moves focus off the input', () => {
+    const onJump = jest.fn();
+    const onClearHighlight = jest.fn();
+    render(
+      <WorkOrderJumpSearch operations={operations} nestJob onJump={onJump} onClearHighlight={onClearHighlight} />
+    );
+    const input = screen.getByLabelText('Find a nest or operation');
+    fireEvent.change(input, { target: { value: 'Bracket' } });
+    fireEvent.click(
+      within(screen.getByRole('list', { name: 'Matching nests and operations' })).getByRole('button', { name: /4102/ })
+    );
+    input.blur();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(input).toHaveValue('');
+    expect(onClearHighlight).toHaveBeenCalled();
+  });
+
   it('finds a nest by part number', () => {
     render(<WorkOrderJumpSearch operations={operations} nestJob onJump={jest.fn()} />);
     fireEvent.change(screen.getByLabelText('Find a nest or operation'), { target: { value: 'PN-HOUSING' } });

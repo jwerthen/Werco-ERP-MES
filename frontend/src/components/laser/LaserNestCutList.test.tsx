@@ -15,17 +15,31 @@ function SearchProbe() {
   );
 }
 
-function renderList(entries: LaserNestEntry[], initialEntry = '/work-orders/42') {
+function renderList(
+  entries: LaserNestEntry[],
+  initialEntry = '/work-orders/42',
+  reveal: { revealNestId?: number | null; revealNonce?: number } = {}
+) {
   const onViewPdf = jest.fn();
   const renderActions = jest.fn((entry: LaserNestEntry) => <button type="button">Edit {entry.nest.cnc_number}</button>);
-  const tree = (list: LaserNestEntry[]) => (
+  const tree = (list: LaserNestEntry[], nextReveal = reveal) => (
     <MemoryRouter initialEntries={[initialEntry]}>
-      <LaserNestCutList entries={list} onViewPdf={onViewPdf} renderActions={renderActions} />
+      <LaserNestCutList
+        entries={list}
+        onViewPdf={onViewPdf}
+        renderActions={renderActions}
+        revealNestId={nextReveal.revealNestId}
+        revealNonce={nextReveal.revealNonce}
+      />
       <SearchProbe />
     </MemoryRouter>
   );
   const view = render(tree(entries));
-  return { onViewPdf, renderActions, rerenderWith: (list: LaserNestEntry[]) => view.rerender(tree(list)) };
+  return {
+    onViewPdf,
+    renderActions,
+    rerenderWith: (list: LaserNestEntry[], nextReveal = reveal) => view.rerender(tree(list, nextReveal)),
+  };
 }
 
 const rowIds = () =>
@@ -198,6 +212,21 @@ describe('LaserNestCutList', () => {
     expect(row).toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(scrollIntoView.mock.contexts[0]).toBe(row);
+  });
+
+  it('re-reveals a hidden nest when jump search repeats the same target', () => {
+    const f = fixture();
+    const { rerenderWith } = renderList(f.all, `/work-orders/42#nest-${f.done.nest.id}`, {
+      revealNestId: f.done.nest.id,
+      revealNonce: 1,
+    });
+    expect(screen.getByRole('button', { name: /2 finished nests/ })).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /2 finished nests/ }));
+    expect(document.getElementById(`nest-${f.done.nest.id}`)).not.toBeInTheDocument();
+
+    rerenderWith(f.all, { revealNestId: f.done.nest.id, revealNonce: 2 });
+    expect(screen.getByRole('button', { name: /2 finished nests/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById(`nest-${f.done.nest.id}`)).toBeInTheDocument();
   });
 
   it('keeps the hash when a filter chip is clicked', () => {

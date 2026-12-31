@@ -42,6 +42,13 @@ export interface LaserNestCutListProps {
   renderActions: (entry: LaserNestEntry) => React.ReactNode;
   /** Nest the page's jump search last landed on; the row stays highlighted until the search is cleared. */
   highlightedNestId?: number | null;
+  /**
+   * Jump-search reveal: each new `revealNonce` un-hides `revealNestId` even when
+   * the URL hash is already `#nest-{id}`. Hash handling stays once-per-hash so a
+   * poll cannot re-open a fold the user closed.
+   */
+  revealNestId?: number | null;
+  revealNonce?: number;
 }
 
 /**
@@ -56,6 +63,8 @@ export function LaserNestCutList({
   onViewHistory,
   renderActions,
   highlightedNestId = null,
+  revealNestId = null,
+  revealNonce = 0,
 }: LaserNestCutListProps) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -105,27 +114,44 @@ export function LaserNestCutList({
     return match ? Number(match[1]) : null;
   }, [hash]);
 
+  const revealNestRow = useCallback(
+    (nestId: number): boolean => {
+      const target = entries.find(e => e.nest.id === nestId);
+      if (!target) return false;
+      if (filter === 'open' && nestIsFinished(target) && !finishedOpen) {
+        setFinishedOpen(true);
+        return false;
+      }
+      if (filter === 'held' && !nestIsHeld(target)) {
+        updateParams({ filter: 'all' });
+        return false;
+      }
+      const el = document.getElementById(`nest-${nestId}`);
+      if (!el) return false;
+      if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
+      return true;
+    },
+    [entries, filter, finishedOpen, updateParams]
+  );
+
   useEffect(() => {
     if (targetId === null) {
       handledHashRef.current = null;
       return;
     }
     if (handledHashRef.current === hash) return;
-    const target = entries.find(e => e.nest.id === targetId);
-    if (!target) return;
-    if (filter === 'open' && nestIsFinished(target) && !finishedOpen) {
-      setFinishedOpen(true);
-      return;
-    }
-    if (filter === 'held' && !nestIsHeld(target)) {
-      updateParams({ filter: 'all' });
-      return;
-    }
-    const el = document.getElementById(`nest-${targetId}`);
-    if (!el) return;
-    handledHashRef.current = hash;
-    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
-  }, [entries, filter, finishedOpen, hash, targetId, updateParams]);
+    if (revealNestRow(targetId)) handledHashRef.current = hash;
+  }, [hash, revealNestRow, targetId]);
+
+  // Jump search can land on the same nest twice. The hash does not change, so
+  // the once-per-hash effect above stays quiet; this nonce is what re-reveals
+  // a row the user hid after the first jump.
+  const handledRevealRef = useRef(0);
+  useEffect(() => {
+    if (!revealNonce || revealNestId == null) return;
+    if (handledRevealRef.current === revealNonce) return;
+    if (revealNestRow(revealNestId)) handledRevealRef.current = revealNonce;
+  }, [revealNestId, revealNonce, revealNestRow]);
 
   const toggleExpanded = (nestId: number) =>
     setExpandedIds(prev => {

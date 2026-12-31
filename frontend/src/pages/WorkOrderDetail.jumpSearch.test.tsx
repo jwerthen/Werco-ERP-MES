@@ -49,7 +49,8 @@ function nestOp(
   nestId: number,
   cnc: string,
   nestName: string,
-  extras: Record<string, unknown> = {}
+  extras: Record<string, unknown> = {},
+  status = 'ready'
 ) {
   return {
     id,
@@ -60,7 +61,7 @@ function nestOp(
     sequence: id,
     operation_number: `Nest ${id}`,
     name: `Laser Cut - ${nestName}`,
-    status: 'ready',
+    status,
     quantity_complete: 0,
     quantity_scrapped: 0,
     estimated_hours: 1,
@@ -97,6 +98,7 @@ const laserWorkOrder = {
   operations: [
     nestOp(71, 501, '4101', 'Housing-A', { parts: [{ part_id: 9, part_number: 'PN-HOUSING' }] }),
     nestOp(72, 502, '4102', 'Bracket-L'),
+    nestOp(73, 503, '4103', 'Cover-A', { remaining_runs: 0, completed_runs: 4 }, 'complete'),
   ],
 };
 
@@ -201,6 +203,48 @@ describe('WorkOrderDetail jump search', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(input).toHaveValue('');
     expect(screen.getByTestId('nest-row-502')).not.toHaveAttribute('data-highlighted');
+  });
+
+  it('Esc clears after clicking a match, even if focus left the input', async () => {
+    renderDetail();
+    const input = await screen.findByLabelText('Find a nest or operation');
+    fireEvent.change(input, { target: { value: 'Housing-A' } });
+    fireEvent.click(
+      within(screen.getByRole('list', { name: 'Matching nests and operations' })).getByRole('button', {
+        name: /4101 · Housing-A/,
+      })
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('nest-row-501')).toHaveAttribute('data-highlighted', 'true');
+    });
+    input.blur();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(input).toHaveValue('');
+    expect(screen.getByTestId('nest-row-501')).not.toHaveAttribute('data-highlighted');
+  });
+
+  it('jumps to the same finished nest again after its fold was closed', async () => {
+    renderDetail();
+    const input = await screen.findByLabelText('Find a nest or operation');
+    fireEvent.change(input, { target: { value: 'Cover-A' } });
+    fireEvent.click(
+      within(screen.getByRole('list', { name: 'Matching nests and operations' })).getByRole('button', {
+        name: /4103 · Cover-A/,
+      })
+    );
+    expect(await screen.findByTestId('nest-row-503')).toHaveAttribute('data-highlighted', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: /1 finished nest/ }));
+    expect(screen.queryByTestId('nest-row-503')).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'Cover' } });
+    fireEvent.change(input, { target: { value: 'Cover-A' } });
+    fireEvent.click(
+      within(screen.getByRole('list', { name: 'Matching nests and operations' })).getByRole('button', {
+        name: /4103 · Cover-A/,
+      })
+    );
+    expect(await screen.findByTestId('nest-row-503')).toHaveAttribute('data-highlighted', 'true');
   });
 
   it('finds a nest by part number', async () => {
