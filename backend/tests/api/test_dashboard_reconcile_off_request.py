@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token
+from app.models.bom import BOM, BOMItem
 from app.models.company import Company
 from app.models.inventory import InventoryItem, InventoryTransaction, TransactionType
 from app.models.operational_event import OperationalEvent
@@ -499,10 +500,41 @@ def test_reconcile_job_completes_a_laser_job_whose_tie_is_already_consumed(db_se
     assert issues == []
 
 
+def _arm_backflush_with_component(db: Session, part: Part, wo: WorkOrder) -> Part:
+    part.backflush_components = True
+    component = Part(
+        part_number=f"DR-COMP-{_next()}",
+        name="backflush component",
+        part_type="raw_material",
+        unit_of_measure="each",
+        is_active=True,
+        company_id=part.company_id,
+    )
+    db.add(component)
+    db.flush()
+    bom = BOM(part_id=part.id, revision="A", is_active=True, company_id=part.company_id)
+    db.add(bom)
+    db.flush()
+    db.add(
+        BOMItem(
+            bom_id=bom.id,
+            component_part_id=component.id,
+            item_number=10,
+            quantity=1.0,
+            item_type="buy",
+            line_type="component",
+            unit_of_measure="each",
+            company_id=part.company_id,
+        )
+    )
+    wo.bom_id = bom.id
+    return component
+
+
 def test_reconcile_job_withholds_a_zero_good_job_whose_operation_scrap_still_backflushes(db_session: Session):
     user = make_user(db_session)
     part, wo, op, _wc = _finished_job(db_session, user=user, suffix="SCRAP")
-    part.backflush_components = True
+    _arm_backflush_with_component(db_session, part, wo)
     wo.quantity_complete = 0
     wo.quantity_scrapped = 0
     op.status = OperationStatus.COMPLETE
@@ -517,3 +549,34 @@ def test_reconcile_job_withholds_a_zero_good_job_whose_operation_scrap_still_bac
     assert stored.status != WorkOrderStatus.COMPLETE
     assert float(stored.quantity_complete or 0) == 0
     assert _receipts(db_session, wo.id) == []
+
+
+def test_reconcile_job_completes_a_scrap_only_job_with_no_surviving_backflush_demand(db_session: Session):
+    user = make_user(db_session)
+    part, wo, op, _wc = _finished_job(db_session, user=user, suffix="NOBOM")
+    part.backflush_components = True
+    wo.quantity_complete = 0
+    wo.quantity_scrapped = 0
+    op.status = OperationStatus.COMPLETE
+    op.quantity_complete = 0
+    op.quantity_scrapped = 4
+    op.quantity_short_declared = 4
+    db_session.commit()
+
+    result = reconcile_open_work_orders(db_session, COMPANY_A)
+    assert result["committed"] is True
+    db_session.expire_all()
+    stored = db_session.get(WorkOrder, wo.id)
+    assert stored.status == WorkOrderStatus.COMPLETE
+    assert float(stored.quantity_complete or 0) == 0
+    assert _receipts(db_session, wo.id) == []
+    issues = (
+        db_session.query(InventoryTransaction)
+        .filter(
+            InventoryTransaction.company_id == COMPANY_A,
+            InventoryTransaction.reference_id == wo.id,
+            InventoryTransaction.transaction_type == TransactionType.ISSUE,
+        )
+        .all()
+    )
+    assert issues == []

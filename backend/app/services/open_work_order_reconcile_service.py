@@ -14,12 +14,13 @@ screen, and never to a user taken from a different work order in the same pass.
 
 A completion whose inventory effects need a ``created_by`` and has no labor user
 is not committed. That includes a finished-goods receipt, a material tie that
-still has quantity to consume, and an armed BOM backflush whose basis includes
-operation scrap. A fully consumed tie does not hold the job open. The work
-order stays open, with its pre-completion header restored, and the next pass
-retries it. A laser pool, batch-pool child, or zero-quantity job with none of
-those effects can complete without a labor user. Historical terminal work
-orders are not rewritten.
+still has quantity to consume, and an armed BOM backflush that still has
+surviving demand to issue. An armed part with no surviving demand does not hold
+the job open. A fully consumed tie does not hold the job open. The work order
+stays open, with its pre-completion header restored, and the next pass retries
+it. A laser pool, batch-pool child, or zero-quantity job with none of those
+effects can complete without a labor user. Historical terminal work orders are
+not rewritten.
 
 DRAFT work orders are not loaded. The promotion rule itself also refuses to
 promote a DRAFT or terminal work order.
@@ -41,8 +42,11 @@ from app.models.work_order import WorkOrder, WorkOrderOperation, WorkOrderStatus
 from app.services.audit_service import AuditService
 from app.services.completion_cost_service import apply_completion_cost_rollup, rollup_labor_hours_from_evidence
 from app.services.completion_inventory_service import (
-    _backflush_basis,
+    _component_already_issued,
+    _resolve_backflush_demand,
     apply_completion_inventory_effects,
+    backflush_net_issued_by_part,
+    blocked_demand_refusal,
     net_consumed_quantity_for_allocation,
 )
 from app.services.completion_quality_service import record_reconcile_labor_data_quality
@@ -138,21 +142,15 @@ def _completion_needs_inventory_actor(db: Session, company_id: int, work_order: 
     A finished-goods receipt is one such write. A material tie is another, but
     only while its remaining delta is positive: a fully consumed tie stays OPEN
     and the writers post nothing. An armed backflush on a production job is the
-    third. Its basis is ``_backflush_basis``, which adds scrap summed from the
-    operations because the header scrap column is not rolled up.
+    third, and only while the writer's own demand check still has a positive
+    issue delta. An armed part with no BOM, or whose demand is refused or
+    already issued, posts nothing.
     """
     if _needs_finished_goods_receipt(work_order):
         return True
     if _tie_still_needs_consumption(db, company_id, work_order):
         return True
-    if is_laser_dispatch_work_order(work_order) or is_batch_pool_work_order(work_order):
-        return False
-    part = work_order.part
-    if part is None and work_order.part_id is not None:
-        part = db.query(Part).filter(Part.id == work_order.part_id, Part.company_id == company_id).first()
-    if part is None or not bool(getattr(part, "backflush_components", False)):
-        return False
-    return _backflush_basis(work_order) > LEDGER_QUANTITY_EPSILON
+    return _backflush_still_needs_issue(db, company_id, work_order)
 
 
 def _tie_still_needs_consumption(db: Session, company_id: int, work_order: WorkOrder) -> bool:
@@ -167,6 +165,38 @@ def _tie_still_needs_consumption(db: Session, company_id: int, work_order: WorkO
         operation = operations.get(allocation.work_order_operation_id)
         target = _live_consumption_target(allocation, operation)
         if target - float(allocation.qty_consumed or 0) > LEDGER_QUANTITY_EPSILON:
+            return True
+    return False
+
+
+def _backflush_still_needs_issue(db: Session, company_id: int, work_order: WorkOrder) -> bool:
+    """True when the BOM backflush leg would still post an ISSUE on completion.
+
+    Uses the writer's own demand resolution, refusal, legacy fence, and
+    ``delta = target - posted`` test. The write wrapper is not called: it records
+    refusal rows, and a withheld completion must not claim a completion happened.
+    """
+    if is_laser_dispatch_work_order(work_order) or is_batch_pool_work_order(work_order):
+        return False
+    part = work_order.part
+    if part is None and work_order.part_id is not None:
+        part = db.query(Part).filter(Part.id == work_order.part_id, Part.company_id == company_id).first()
+    if part is None or not bool(getattr(part, "backflush_components", False)):
+        return False
+    allocations = open_allocations_for_work_order(db, work_order.id, company_id)
+    resolution = _resolve_backflush_demand(db, work_order, company_id, allocations)
+    refuses_leg, refused_part_ids = blocked_demand_refusal(resolution)
+    if refuses_leg or not resolution.demand:
+        return False
+    nets = backflush_net_issued_by_part(
+        db, work_order_id=work_order.id, company_id=company_id, part_ids=resolution.demand.keys()
+    )
+    for part_id, target in resolution.demand.items():
+        if target <= LEDGER_QUANTITY_EPSILON or part_id in refused_part_ids:
+            continue
+        if _component_already_issued(db, work_order.id, part_id, company_id):
+            continue
+        if target - nets.get(part_id, 0.0) > LEDGER_QUANTITY_EPSILON:
             return True
     return False
 
