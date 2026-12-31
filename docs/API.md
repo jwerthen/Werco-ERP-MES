@@ -810,7 +810,7 @@ tokens" below), never wider.
 > Global search (`GET /search/`) never returns `user` or `document` results to a read-only token. **Read-only
 > means read-only** (lead decision 2026-11-15): a read-only or AI-external token
 > (`app.core.credentials.is_narrowed_api_token`) never reconciles on read. Its `GET /work-orders/`,
-> `GET /work-orders/{id}`, `GET /shop-floor/dashboard`, `GET /shop-floor/operations` and
+> `GET /work-orders/{id}`, `GET /shop-floor/operations` and
 > `GET /shop-floor/operations/{id}` serve the **stored** state and write nothing — no status flip,
 > no component-quantity re-derivation, no audit row, no operational event or notification, no
 > finished-goods receipt, backflush or material consumption, no cost or scheduling rollup. The
@@ -1878,10 +1878,11 @@ company-scoped.
 > every brake operation finished — not what the floor means by "off". `true` is unchanged (a held
 > predecessor blocks there only because it is not finished), as is the laser exemption. No migration and no API field changed. **Existing open `false` work orders converge
 > on read:** the next reconciling read (`GET /work-orders`, `GET /work-orders/{id}`,
-> `GET /shop-floor/dashboard`, `GET /shop-floor/operations`, `GET /shop-floor/operations/{id}`)
-> promotes any operation that was PENDING only because of a cross-work-center or held predecessor (see "A read
-> heals a stranded work order" below). The kiosk queue and the dispatch-board reads do not reconcile,
-> so they show the new READY cards only after one of those reads.
+> `GET /shop-floor/operations`, `GET /shop-floor/operations/{id}`) or the worker job
+> `reconcile_open_work_orders_job` promotes any operation that was PENDING only because of a
+> cross-work-center or held predecessor (see "A read heals a stranded work order" below).
+> The dashboard GET, the kiosk queue, and the dispatch-board reads do not reconcile,
+> so they show the new READY cards only after one of those heals.
 >
 > **The create default and the backfill default are deliberately opposite.** The column's
 > `server_default` is `false`, so every work order that already existed when `081` ran backfilled to
@@ -2035,21 +2036,21 @@ company-scoped.
 > (`reconcile_work_orders_from_completion_evidence`) now re-runs the **same** promotion last, after
 > the completion evidence has landed, so a stranded work order repairs itself the next time anyone
 > loads it. No new endpoint, no data migration, no owner action.
-> - **Which reads heal.** `GET /work-orders`, `GET /work-orders/{id}`, `GET /shop-floor/dashboard`
->   (bounded to the most-recently-touched open WOs by `SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT`, and only
->   on a **200**: its `ETag` **304** returns before the reconcile, which a cross-origin SPA now
->   actually receives — see [CORS](#cors)),
->   `GET /shop-floor/operations`, and `GET /shop-floor/operations/{id}`. `POST /work-orders/` also
+> - **Which reads heal.** `GET /work-orders`, `GET /work-orders/{id}`,
+>   `GET /shop-floor/operations`, and `GET /shop-floor/operations/{id}`. `GET /shop-floor/dashboard`
+>   does **not** reconcile: it returns stored state, and its `ETag` **304** is unchanged. The
+>   shop-wide scan that used to run on every dashboard **200** is `reconcile_open_work_orders_job`,
+>   every 30 seconds, calling the same `reconcile_work_orders_from_completion_evidence`. `POST /work-orders/` also
 >   reconciles, but a brand-new WO is DRAFT, so the DRAFT carve-out below makes it the no-op it has
->   always been — **six** handlers call the reconcile, five of which can actually promote.
+>   always been.
 > - **This is also what converges a work order onto a *changed* `sequential_operations` setting.**
->   Turning the setting **off** leaves operations to be re-promoted by this heal; turning it **on**
->   demotes at the flip (above) and needs no read. Either way, **opening the work order — or a
->   shop-floor operations / dashboard read — is what converges it. Polling the dispatch board or the
->   kiosk queue will not**, because neither reconciles.
-> - **Which do not.** The **kiosk queue and the dispatch-board / work-center-queue endpoints do not
->   reconcile.** Polling a board will not repair a stranded WO — **opening the work order, or a
->   shop-floor operations/dashboard read, is what repairs it**, after which the board shows the pool.
+>   Turning the setting **off** promotes on that `PUT` through `promote_ready_operations`. Turning it **on**
+>   demotes at the flip (above). **Opening the work order or a shop-floor operations read, or the
+>   worker job, also converges a stranded pool. Polling the dashboard, the dispatch board, or the
+>   kiosk queue will not**, because those reads do not reconcile.
+> - **Which do not.** The **dashboard, kiosk queue, and the dispatch-board / work-center-queue endpoints do not
+>   reconcile.** Polling those boards will not repair a stranded WO — **the worker job, opening the work order, or a
+>   shop-floor operations read is what repairs it**, after which the board shows the pool.
 >   Because the operations list filters status in SQL, the load that heals is the one *before* the
 >   rows appear: the operator's next poll shows them.
 > - **DRAFT is never promoted by a read — or by anything else.** Release remains the authorization
@@ -11447,21 +11448,22 @@ PRs (see [docs/PROCESS_SHEETS_SCOPE.md](PROCESS_SHEETS_SCOPE.md)).
 > and is unchanged: that one still fires (200 + audit row) for an operation with zero labor that got
 > completed by some other path.
 >
-> **Reconcile-on-read is audited.** When a read endpoint (e.g. `/shop-floor/dashboard`, the operation
+> **Reconcile-on-read is audited.** When a read endpoint (the operation
 > list, or a work-order detail) drives an operation or work order to `complete` from durable time-entry
-> evidence, that status change is now written to the tamper-evident audit trail (`GET /audit/`),
-> attributed to the requesting user and tagged `source = "reconcile_on_read"`. This reconcile is
+> evidence, that status change is written to the tamper-evident audit trail (`GET /audit/`),
+> attributed to the requesting user and tagged `source = "reconcile_on_read"`. The worker job
+> `reconcile_open_work_orders_job` writes the same status change with `user_id` null, `source = "reconcile_job"`,
+> and `actor = "reconcile_worker"`. A read-path reconcile is
 > best-effort: if its write fails it is rolled back silently and the read still returns **200**.
 >
-> **`/shop-floor/dashboard` caching + bounded reconcile.** The dashboard supports conditional requests:
+> **`/shop-floor/dashboard` caching.** The dashboard supports conditional requests:
 > send the previous response's `ETag` back as `If-None-Match` to get a **304 Not Modified** (and no
-> body) when nothing changed. The `ETag` is a cheap state fingerprint computed **before** the reconcile,
-> so an unchanged dashboard 304s without running the reconcile or building the payload. A request
+> body) when nothing changed. The `ETag` is a cheap state fingerprint. The GET does not reconcile
+> and does not write. A request
 > authenticated by a read-only or AI-external API token never gets that 304: the export-control
-> middleware strips its conditional headers (see Authentication → API tokens). The dashboard's
-> reconcile scan is bounded to the most-recently-touched `SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT` open
-> work orders (default 250; see `docs/ENVIRONMENT_VARIABLES.md`) — any WO beyond the cap is still
-> reconciled when opened in its own detail / operations-list view.
+> middleware strips its conditional headers (see Authentication → API tokens).
+> `SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT` is retained so an existing deployment still boots; the
+> dashboard no longer reads it.
 
 > **Quality gates on completion are warn-and-record, not blocking.** Completing an operation or work
 > order while a quality gate is unsatisfied still **succeeds (200)** — the gates do not block. Instead,

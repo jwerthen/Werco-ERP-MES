@@ -399,25 +399,22 @@ so the two can never disagree. This replaces the old hardcoded `$45`/`$50` labor
 
 ### Shop-Floor Dashboard Reconcile (work-order completion read path)
 
-Batch-9 (rank 12) bound on the `GET /api/v1/shop-floor/dashboard` reconcile-on-read scan. The dashboard
-reconciles open (RELEASED / IN_PROGRESS / ON_HOLD) work orders from durable shop-floor evidence on every
-load; that scan was previously unbounded and write-amplifying as the open-WO set grew. It is now capped
-to the most-recently-touched (`ORDER BY updated_at DESC`) N open WOs — those are the most likely to carry
-new completion evidence. Reconcile is **best-effort and idempotent**, so any WO beyond the cap is still
-reconciled when opened in its detail / operations-list views; nothing is permanently stranded.
+`GET /api/v1/shop-floor/dashboard` no longer reconciles. Open work orders are reconciled by
+`reconcile_open_work_orders_job` every 30 seconds, and by the remaining person reads
+(`GET /work-orders`, `GET /work-orders/{id}`, `GET /shop-floor/operations`,
+`GET /shop-floor/operations/{id}`). The variable below is retained so a deployment that already
+sets it still boots; the dashboard and the job do not read it.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT` | No | `250` | Max number of open work orders the dashboard read path reconciles per request (the most-recently-touched first). Bounds the reconcile cost/write-amplification on a large open-WO set. |
+| `SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT` | No | `250` | Unused by the dashboard GET and by the worker reconcile job. Kept so an existing setting does not fail boot. |
 | `ANDON_SLA_LEAD_MINUTES` | No | `1.5` | Minutes an OPEN Andon call may wait before escalating to tier 1 (lead). Multiplied by severity in `andon_sla.py`. |
 | `ANDON_SLA_SUPERVISOR_MINUTES` | No | `5` | Additional minutes after the lead window before tier 2 (supervisor). |
 | `ANDON_SLA_MANAGER_MINUTES` | No | `15` | Additional minutes after the supervisor window before tier 3 (manager). |
 
-> **Note:** when a single dashboard run **fills this cap exactly**, the handler logs a **WARNING**
-> ("the shop has outgrown read-path reconcile") — that is the operational signal that the open-WO set has
-> grown past what read-path reconcile should carry. Raising this value increases per-request reconcile
-> cost; the **durable fix is the deferred ARQ reconcile job** (move reconcile off the read path
-> entirely), not an ever-higher cap. See `docs/WORK_ORDER_COMPLETION_REMEDIATION.md` → Rank 12.
+> **Note:** the dashboard no longer logs the old truncation WARNING. Arm
+> `reconcile_open_work_orders_job` on the worker (`WORKER_CRON_JOBS`; an allowlist does not pick up a
+> new cron by itself). See `docs/WORKER_SERVICE.md`.
 
 > **Saved dashboard layouts — no new variables.** Per-user dashboard layouts (migration 118) added
 > **no environment variable, secret or cron**; layouts are saved per employee and company in the

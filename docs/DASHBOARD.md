@@ -140,8 +140,8 @@ The page refreshes every 30 s, on WebSocket pushes (`dashboard_update` / `work_o
 `shop_floor_update` / `quality_alert` / `notification`, debounced 750 ms; pushes ship off —
 `REALTIME_BROADCAST_ENABLED` in [`docs/ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md)), and on
 the header's refresh button. Poll and pushes skip a hidden browser tab and catch up with one load
-when it is shown again. See the `/shop-floor/dashboard` caching and bounded-reconcile notes in
-[`docs/API.md`](API.md).
+when it is shown again. The heartbeat `GET /shop-floor/dashboard` reads stored work-order state and
+does not reconcile. See the `/shop-floor/dashboard` caching notes in [`docs/API.md`](API.md).
 
 ## Role gating
 

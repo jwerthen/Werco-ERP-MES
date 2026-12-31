@@ -10,13 +10,13 @@ Covered findings:
           schema with the right columns, in order, and are non-unique
           (ix_time_entries_operation_clock_out / ix_woo_work_order_sequence).
 - PERF-2: GET /shop-floor/dashboard returns an ETag; an unchanged conditional GET
-          304s; the 304 fast-path does NOT run the reconcile (a reconcile-eligible
-          WO is NOT advanced on a 304, IS advanced on the next 200); a state change
+          304s; neither a 304 nor a 200 reconciles (a reconcile-eligible WO stays
+          put until the worker job or a remaining heal read runs); a state change
           moves the ETag; the served signed_in_users presence is consistent with the
           ETag.
-- PERF-3: with SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT lowered, the dashboard reconcile
-          only touches the most-recently-updated N open WOs and logs the truncation
-          WARNING; a WO beyond the cap is still reconciled via its detail endpoint.
+- PERF-3: the dashboard GET does not reconcile, so lowering
+          SHOP_FLOOR_DASHBOARD_RECONCILE_LIMIT neither advances a work order nor
+          logs the old truncation WARNING; the detail endpoint still reconciles.
 - PERF-4: release_next_ready_operation still honors the predecessor gate (a later op
           is NOT released while an earlier non-COMPLETE op exists; IS released once
           predecessors complete; out-of-sequence same-WC completions self-heal).
@@ -314,8 +314,8 @@ def test_perf2_etag_changes_after_state_change_and_conditional_get_returns_200_f
 
 
 def test_perf2_200_path_runs_reconcile_and_advances_wo(client: TestClient, db_session: Session):
-    """When the dashboard returns 200 (no/ stale ETag) it runs the reconcile and
-    advances a reconcile-eligible WO to COMPLETE."""
+    """A dashboard 200 is a pure read: completion evidence stays unapplied until
+    the worker reconcile job runs."""
     user = make_user(db_session, role=UserRole.OPERATOR)
     wc = make_work_center(db_session)
     wo = make_wo(db_session, status_=WorkOrderStatus.IN_PROGRESS, quantity_ordered=4)
@@ -338,14 +338,21 @@ def test_perf2_200_path_runs_reconcile_and_advances_wo(client: TestClient, db_se
 
     db_session.expire_all()
     assert (
+        db_session.get(WorkOrderOperation, op.id).status == OperationStatus.IN_PROGRESS
+    ), "the dashboard GET must not reconcile"
+
+    from app.services.open_work_order_reconcile_service import reconcile_open_work_orders
+
+    reconcile_open_work_orders(db_session, user.company_id)
+    db_session.expire_all()
+    assert (
         db_session.get(WorkOrderOperation, op.id).status == OperationStatus.COMPLETE
-    ), "the 200 path ran the reconcile and advanced the op"
+    ), "the worker reconcile job advances the op from the same evidence"
 
 
 def test_perf2_304_fast_path_skips_reconcile(client: TestClient, db_session: Session):
-    """The core PERF-2 guarantee: when the presented ETag matches the (unchanged-state)
-    fingerprint, the handler 304s BEFORE the reconcile -- the reconcile helper is never
-    entered, and no state is mutated. Proven by spying on _reconcile_and_commit."""
+    """When the presented ETag matches, the handler 304s and still does not reconcile.
+    The dashboard GET never enters the reconcile helper."""
     import app.api.endpoints.shop_floor as sf
 
     user = make_user(db_session, role=UserRole.OPERATOR)
@@ -411,9 +418,8 @@ def test_perf2_served_presence_consistent_with_etag(client: TestClient, db_sessi
 def test_perf3_reconcile_bounded_to_cap_and_logs_warning(
     client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch, caplog
 ):
-    """With the cap lowered to 1, only the single most-recently-updated open WO is
-    reconciled by the dashboard; an older WO with the same kind of evidence is left
-    for its detail view. A run that fills the cap logs the truncation WARNING."""
+    """The dashboard GET reconciles nothing, even with the old cap lowered to 1.
+    Both work orders stay as stored; the detail GET still heals the older one."""
     import logging
 
     from app.core.config import settings
@@ -448,15 +454,13 @@ def test_perf3_reconcile_bounded_to_cap_and_logs_warning(
 
     db_session.expire_all()
     assert (
-        db_session.get(WorkOrderOperation, new_op.id).status == OperationStatus.COMPLETE
-    ), "the in-cap (newest) WO must be reconciled"
+        db_session.get(WorkOrderOperation, new_op.id).status == OperationStatus.IN_PROGRESS
+    ), "the dashboard GET must not reconcile the newest WO"
     assert (
         db_session.get(WorkOrderOperation, old_op.id).status == OperationStatus.IN_PROGRESS
-    ), "the over-cap (older) WO must NOT be reconciled by the dashboard"
+    ), "the dashboard GET must not reconcile the older WO"
 
-    assert any("truncated to the cap" in rec.message and rec.levelname == "WARNING" for rec in caplog.records), [
-        r.message for r in caplog.records
-    ]
+    assert not any("truncated to the cap" in rec.message for rec in caplog.records), [r.message for r in caplog.records]
 
     # PERF-3 safety net: the over-cap WO IS reconciled when opened via its detail view.
     detail = client.get(f"/api/v1/work-orders/{old_wo.id}", headers=headers_for(user))
@@ -851,8 +855,8 @@ def test_perf5_shop_floor_clock_out_atomic_and_invalidates_cache(client: TestCli
 
 
 def test_perf5_reconcile_on_read_completion_invalidates_cache(client: TestClient, db_session: Session):
-    """A reconcile-on-read driven WO completion (via the dashboard) invalidates the WC
-    cache after its commit -- the freed capacity must not be served stale."""
+    """A worker-job reconcile that completes a WO invalidates the WC cache after
+    its commit -- the freed capacity must not be served stale."""
     import app.api.endpoints.shop_floor as sf
 
     operator = make_user(db_session, role=UserRole.OPERATOR)
@@ -863,14 +867,18 @@ def test_perf5_reconcile_on_read_completion_invalidates_cache(client: TestClient
     make_closed_time_entry(db_session, user=operator, wo=wo, op=op, wc=wc, quantity_produced=4)
     db_session.commit()
 
-    with patch.object(sf, "invalidate_work_centers_cache") as mock_inv:
-        resp = client.get(DASHBOARD, headers=headers_for(operator))
-    assert resp.status_code == status.HTTP_200_OK, resp.text
+    from app.services import open_work_order_reconcile_service as reconcile_job
 
+    with patch.object(reconcile_job, "invalidate_work_centers_cache") as mock_inv:
+        resp = client.get(DASHBOARD, headers=headers_for(operator))
+        assert resp.status_code == status.HTTP_200_OK, resp.text
+        db_session.expire_all()
+        assert db_session.get(WorkOrderOperation, op.id).status == OperationStatus.IN_PROGRESS
+        reconcile_job.reconcile_open_work_orders(db_session, operator.company_id)
     db_session.expire_all()
     assert (
         db_session.get(WorkOrderOperation, op.id).status == OperationStatus.COMPLETE
-    ), "reconcile-on-read must have driven the op COMPLETE"
+    ), "the worker reconcile job must have driven the op COMPLETE"
     mock_inv.assert_called()  # the reconcile carried work_center_ids -> cache invalidated
 
 
